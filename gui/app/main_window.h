@@ -1,6 +1,7 @@
 #pragma once
 #include <QAction>
 #include <QComboBox>
+#include <QSlider>
 #include <QLabel>
 #include <QMainWindow>
 #include <QPlainTextEdit>
@@ -62,6 +63,10 @@ class MainWindow : public QMainWindow {
   void refresh_project();
   void build_finished(const BuildOutcome& outcome);
   void step();
+  void run_or_build();
+  void apply_speed();
+  void choose_theme(const QString& id);
+  void show_board_values();
   void open_source(const QString& file, int line = 0, int column = 0);
   bool release_project_file();
   void edit_memory_views(const std::function<void(const std::filesystem::path&)>& change);
@@ -92,7 +97,8 @@ class MainWindow : public QMainWindow {
   QDockWidget* log_dock_;
 
   QAction *new_, *open_, *close_, *add_, *top_, *save_, *save_all_, *settings_, *quit_;
-  QAction *build_, *cancel_, *run_, *pause_, *step_, *reset_;
+  QAction *build_, *cancel_, *run_, *pause_, *step_, *reset_, *auto_run_;
+  bool run_when_built_ = false;
   QSpinBox* step_count_;
   QComboBox* step_unit_;
   QComboBox* speed_;

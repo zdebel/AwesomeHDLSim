@@ -19,7 +19,7 @@ foreach(name blinky ram hier hier_flat comb comb_flat race race_flat pipe pipe_f
 endforeach()
 
 # The examples must build; their tests simulate them with their own boards.
-foreach(name uart_echo vga_pattern framebuffer rom_leds)
+foreach(name uart_echo vga_pattern framebuffer rom_leds playground sprites)
   add_test(NAME e2e.build.${name}
     COMMAND ahs-run ${PROJECT_SOURCE_DIR}/examples/${name}/${name}.ahs.json
       --build --cache ${designs}/${name})

@@ -13,6 +13,7 @@
 #include <algorithm>
 
 #include "app/qt_util.h"
+#include "app/theme.h"
 
 namespace ahs::gui {
 
@@ -50,6 +51,11 @@ class View : public QGraphicsView {
 
 class NodeItem : public QGraphicsItem {
  public:
+  void set_palette(const QPalette& palette) {
+    palette_ = palette;
+    update();
+  }
+
   NodeItem(SchematicPanel* panel, std::size_t index, const schematic::Node& node,
            const schematic::PlacedNode& placed, const QPalette& palette)
       : panel_(panel), index_(index), node_(node), palette_(palette),
@@ -209,6 +215,11 @@ class WireItem : public QGraphicsItem {
     update();
   }
 
+  void set_palette(const QPalette& palette) {
+    palette_ = palette;
+    update();
+  }
+
   QString value_text() const { return value_.width() ? format_value(value_) : QString(); }
   const schematic::Net& net() const { return net_; }
 
@@ -225,9 +236,9 @@ class WireItem : public QGraphicsItem {
     const bool bus = net_.width > 1;
     QColor color = palette_.color(QPalette::PlaceholderText);
     if (value_.width() == 1 && !bus)
-      color = value_.bit(0) ? QColor(30, 170, 75) : QColor(90, 110, 150);
+      color = value_.bit(0) ? theme().high : theme().low;
     else if (value_.width())
-      color = QColor(55, 120, 200);
+      color = theme().bus;
     painter->setPen(QPen(color, bus ? 3 : 1.5, Qt::SolidLine, Qt::SquareCap));
     painter->setBrush(Qt::NoBrush);
     painter->drawPath(path_);
@@ -378,6 +389,12 @@ void SchematicPanel::open_node(const QString& node) {
 }
 
 void SchematicPanel::set_show_logic(bool show) { show_logic_->setChecked(show); }
+
+void SchematicPanel::restyle() {
+  view_->setBackgroundBrush(theme().canvas);
+  for (NodeItem* node : nodes_) node->set_palette(palette());
+  for (WireItem* wire : wires_) wire->set_palette(palette());
+}
 
 void SchematicPanel::rebuild() {
   scene_->clear();

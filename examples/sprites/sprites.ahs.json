@@ -1,0 +1,62 @@
+{
+  "name": "sprites",
+  "top": "computer",
+  "fused": ["computer"],
+  "sources": [
+    { "path": "computer.sv" },
+    { "path": "cpu65c02.sv" },
+    { "path": "tms9918.sv" }
+  ],
+  "board": {
+    "components": [
+      { "id": "clk0", "type": "clock", "params": { "freq_hz": 12587500 } },
+      { "id": "reset", "type": "button", "params": { "key": "R" } },
+      { "id": "left", "type": "button", "params": { "key": "Left" } },
+      { "id": "right", "type": "button", "params": { "key": "Right" } },
+      { "id": "up", "type": "button", "params": { "key": "Up" } },
+      { "id": "down", "type": "button", "params": { "key": "Down" } },
+      { "id": "turbo", "type": "button", "params": { "key": "X" } },
+      { "id": "monitor", "type": "vga", "params": { "color_bits": "12", "zoom": "full" } },
+      { "id": "score", "type": "led_bar", "params": { "count": 8, "color": "green" } }
+    ],
+    "wires": [
+      { "from": "clk0.out", "to": "computer.clk" },
+      { "from": "reset.out", "to": "computer.rst" },
+      { "from": "left.out", "to": "computer.buttons[0]" },
+      { "from": "right.out", "to": "computer.buttons[1]" },
+      { "from": "up.out", "to": "computer.buttons[2]" },
+      { "from": "down.out", "to": "computer.buttons[3]" },
+      { "from": "turbo.out", "to": "computer.buttons[4]" },
+      { "from": "computer.hsync", "to": "monitor.hsync" },
+      { "from": "computer.vsync", "to": "monitor.vsync" },
+      { "from": "computer.rgb", "to": "monitor.rgb" },
+      { "from": "computer.leds", "to": "score.in" }
+    ]
+  },
+  "memory_views": [
+    { "id": "screen characters",
+      "source": { "kind": "debug_item", "path": "computer.vdp.vram" },
+      "view": { "type": "text_mode", "base": 6144, "width": 32, "height": 24,
+                "font": "computer.vdp.vram", "glyph_width": 8, "glyph_height": 8, "scale": 3 } },
+    { "id": "video memory",
+      "source": { "kind": "debug_item", "path": "computer.vdp.vram" },
+      "view": { "type": "hex", "width": 16 } },
+    { "id": "ram",
+      "source": { "kind": "debug_item", "path": "computer.ram" },
+      "view": { "type": "hex", "width": 16 } }
+  ],
+  "layout": {
+    "board": {
+      "clk0": [20, 20],
+      "up": [20, 120],
+      "left": [20, 210],
+      "right": [20, 300],
+      "down": [20, 390],
+      "turbo": [20, 480],
+      "reset": [20, 570],
+      "computer": [225, 270],
+      "monitor": [465, 60],
+      "score": [465, 610]
+    }
+  }
+}

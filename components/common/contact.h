@@ -64,7 +64,8 @@ class Contact : public Component {
 
 inline std::vector<ParamDesc> contact_params() {
   return {{"active_low", "Active low", ParamType::Boolean, "false", false, 0, 0, {}},
-          {"bounce", "Bounce time", ParamType::Time, "0s", false, 0, 0, {}}};
+          {"bounce", "Bounce time", ParamType::Time, "0s", false, 0, 0, {}},
+          {"key", "Keyboard key", ParamType::Text, "", false, 0, 0, {}}};
 }
 
 inline std::vector<ComponentPort> contact_ports(const ParamValues&) { return {{"out", true, 1}}; }

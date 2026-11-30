@@ -1,4 +1,6 @@
 /build*/
+# Local working notes.
+/PLAN.md
 .cache/
 *.vcd
 *.fst

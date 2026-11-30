@@ -20,6 +20,7 @@
 #include <QToolButton>
 
 #include "app/main_window.h"
+#include "app/theme.h"
 
 using namespace ahs::gui;
 using ahs::RunState;
@@ -107,6 +108,8 @@ class GuiTest : public QObject {
                        QStringLiteral(WORK_DIR "/settings"));
     QApplication::setOrganizationName(QStringLiteral("AwesomeHDLSimTest"));
     QApplication::setApplicationName(QStringLiteral("AwesomeHDLSimTest"));
+    // The tests decide themselves when the simulation runs.
+    QSettings().setValue("ui/runAfterBuild", false);
   }
 
   void editorKeepsLineEndings() {
@@ -373,8 +376,8 @@ class GuiTest : public QObject {
     QCOMPARE(schematic.instance_path(), QString());
   }
 
-  // Acceptance of phase 6: a counter on a 7-segment display with a reset
-  // button, put together entirely through the interface, running in real time.
+  // A counter on a 7-segment display with a reset button, put together entirely
+  // through the interface, running in real time.
   void aBoardIsAssembledInTheGui() {
     if (!AHS_GUI_HDL_TESTS) QSKIP("needs the HDL toolchain");
     const QString dir = QStringLiteral(WORK_DIR "/board");
@@ -389,7 +392,7 @@ class GuiTest : public QObject {
     QVERIFY(window.new_project(project));
     window.add_files({dir + "/counter.sv"});
     window.set_top_module("counter");
-    QCOMPARE(board.palette_list()->count(), 9);
+    QCOMPARE(board.palette_list()->count(), 12);
     QSignalSpy finished(&window.builder(), &BuildController::finished);
     window.build();
     QVERIFY(finished.wait(kBuildTimeout));
@@ -548,8 +551,8 @@ class GuiTest : public QObject {
     QVERIFY(again.board().block("counter"));  // ports of the last build
   }
 
-  // Phase 7 in the application: memory views, a VGA monitor and a serial
-  // terminal, on copies of the examples.
+  // Memory views, a VGA monitor and a serial terminal, on copies of the
+  // examples.
   void memoryVideoAndSerialAreShown() {
     if (!AHS_GUI_HDL_TESTS) QSKIP("needs the HDL toolchain");
     auto copy = [](const QString& name, const QStringList& files) {
@@ -664,6 +667,202 @@ class GuiTest : public QObject {
     for (QWidget* w = terminal.parentWidget(); w; w = w->parentWidget())
       if (auto* dock = qobject_cast<QDockWidget*>(w)) dock->raise();
     grab(window, "uart");
+  }
+
+  // The application as a toy: keys, sliders, wires that light up, ports wired
+  // by themselves, and themes.
+  void theBoardIsPlayedWith() {
+    if (!AHS_GUI_HDL_TESTS) QSKIP("needs the HDL toolchain");
+    const QString dir = QStringLiteral(WORK_DIR "/playground");
+    for (const char* f : {"playground.sv", "playground.ahs.json"})
+      write(dir + "/" + f, read(QStringLiteral(EXAMPLES_DIR "/playground/") + f));
+    const QString project = dir + "/playground.ahs.json";
+    const QByteArray shot = qgetenv("AHS_GUI_SCREENSHOT");
+
+    MainWindow window;
+    window.resize(1500, 950);
+    window.show();
+    BoardPanel& board = window.board();
+    SimulationController& sim = window.simulation();
+    QVERIFY(window.open_project(project));
+    auto* tabs = qobject_cast<QTabWidget*>(window.centralWidget());
+    auto* speed = window.findChild<QComboBox*>("speed");
+    QVERIFY(speed);
+    QCOMPARE(speed->currentText(), QStringLiteral("real time"));
+
+    // --- Run builds and starts. ---
+    QAction* run = nullptr;
+    for (QAction* a : window.findChildren<QAction*>())
+      if (a->text() == QStringLiteral("&Run")) run = a;
+    QVERIFY(run && run->isEnabled());
+    QSignalSpy finished(&window.builder(), &BuildController::finished);
+    run->trigger();
+    QVERIFY(finished.wait(kBuildTimeout));
+    QVERIFY2(sim.loaded(), qPrintable(window.log().toPlainText()));
+    QTRY_VERIFY(sim.state().state == RunState::Running);
+    tabs->setCurrentWidget(&board);
+    QTRY_VERIFY(sim.state().cycles > 50);
+
+    // --- Keys: the one given, then digits in order. ---
+    QCOMPARE(board.key_of("reset"), QStringLiteral("R"));
+    QCOMPARE(board.key_of("count"), QStringLiteral("1"));
+    QCOMPARE(board.key_of("trail"), QStringLiteral("2"));
+    QCOMPARE(board.key_of("freeze"), QStringLiteral("3"));
+    QGraphicsView* view = board.view();
+    view->setFocus();
+    auto shown = [&](const char* name) { return window.signal_values().value_of(name); };
+    QTest::keyPress(view, Qt::Key_1);
+    QTRY_COMPARE(shown("count.out"), QStringLiteral("1"));
+    QTest::qWait(60);  // long enough to be sampled
+    QTest::keyRelease(view, Qt::Key_1);
+    QTRY_COMPARE(shown("count.out"), QStringLiteral("0"));
+    QTest::keyClick(view, Qt::Key_3);
+    QTRY_COMPARE(shown("freeze.out"), QStringLiteral("1"));
+    QTest::keyClick(view, Qt::Key_3);
+    QTRY_COMPARE(shown("freeze.out"), QStringLiteral("0"));
+    // The space bar pauses and runs.
+    QTest::keyClick(view, Qt::Key_Space);
+    QTRY_VERIFY(sim.state().state == RunState::Paused);
+    QTest::keyClick(view, Qt::Key_Space);
+    QTRY_VERIFY(sim.state().state == RunState::Running);
+
+    // --- The slider is dragged with the mouse. ---
+    QGraphicsItem* slider = board.block("speed");
+    const QRectF area = slider->sceneBoundingRect();
+    const QPoint knob = view->mapFromScene(QPointF(area.center().x(), area.top() + 52));
+    const QPoint far_left(view->mapFromScene(QPointF(area.left() - 60, area.top() + 52)));
+    QTest::mousePress(view->viewport(), Qt::LeftButton, {}, knob);
+    QMouseEvent move(QEvent::MouseMove, far_left, view->viewport()->mapToGlobal(far_left),
+                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &move);
+    QTest::mouseRelease(view->viewport(), Qt::LeftButton, {}, far_left);
+    QTRY_COMPARE(shown("speed.out"), QStringLiteral("0x00"));
+    QCOMPARE(slider->pos(), QPointF(20, 320));  // the block stayed
+    sim.command_component("speed", {"set", 0.69});
+
+    // --- Wires know what they carry. ---
+    auto tip = [&](const QString& from) {
+      for (QGraphicsItem* item : view->scene()->items())
+        if (item->toolTip().startsWith(from)) return item->toolTip();
+      return QString();
+    };
+    QTRY_VERIFY(tip("speed.out").contains("0xb0"));
+    QTRY_VERIFY(board.state_of("matrix").size() == 64);
+
+    // --- A speed in clock cycles, whatever the clock's frequency. ---
+    speed->setCurrentText("100 cycles/s");
+    sim.reset();
+    QTRY_COMPARE(sim.state().time, ahs::Time{0});
+    sim.run();
+    QTest::qWait(1000);
+    QVERIFY2(sim.state().cycles > 50 && sim.state().cycles < 200,
+             qPrintable(QString::number(sim.state().cycles)));
+    speed->setCurrentText("real time");
+
+    // --- Every theme, and the choice is remembered. ---
+    QTest::qWait(1200);
+    for (const Theme& t : themes()) {
+      QAction* choose = nullptr;
+      for (QAction* a : window.findChildren<QAction*>())
+        if (a->text() == t.name) choose = a;
+      QVERIFY(choose);
+      choose->trigger();
+      QCOMPARE(theme().id, t.id);
+      QCOMPARE(QApplication::palette().color(QPalette::Base), t.base);
+      if (!shot.isEmpty()) {
+        QTest::qWait(250);
+        QString name = QString::fromLocal8Bit(shot);
+        name.replace(".png", "-theme-" + t.id + ".png");
+        QVERIFY(window.grab().save(name));
+      }
+    }
+    QCOMPARE(QSettings().value("ui/theme").toString(), QStringLiteral("light"));
+    for (QAction* a : window.findChildren<QAction*>())
+      if (a->text() == themes().front().name) a->trigger();
+    QSettings().remove("ui/theme");
+
+    // --- Auto-connect gives a bare design its board. ---
+    sim.pause();
+    const QString bare = dir + "/bare.ahs.json";
+    write(bare, R"({"top": "playground", "sources": [{"path": "playground.sv"}]})");
+    QVERIFY(window.open_project(bare));
+    finished.clear();
+    window.build();
+    QVERIFY(finished.wait(kBuildTimeout));
+    QVERIFY(sim.loaded());
+    tabs->setCurrentWidget(&board);
+    auto* connect_all = board.findChild<QPushButton*>("autoConnect");
+    QVERIFY(connect_all && connect_all->isEnabled());
+    connect_all->click();
+    QStringList ids = board.component_ids();
+    ids.sort();
+    QCOMPARE(ids, QStringList({"clk0", "dip0", "display0", "led0", "led1", "led2",
+                               "reset_button0", "sw0", "sw1", "sw2"}));
+    QCOMPARE(board.wire_count(), 11);
+    QCOMPARE(board.auto_connect(), 0);  // nothing is left
+    QVERIFY2(sim.loaded(), qPrintable(window.log().toPlainText()));
+    for (const QString& a : board.component_ids())
+      for (const QString& b : board.component_ids())
+        if (a != b)
+          QVERIFY2(!board.block(a)->sceneBoundingRect().adjusted(10, 10, -10, -10).intersects(
+                       board.block(b)->sceneBoundingRect().adjusted(10, 10, -10, -10)),
+                   qPrintable(a + " " + b));
+    sim.run();
+    QTRY_VERIFY(sim.state().cycles > 100);
+    // Sources, the design and the lamps stand in columns of their own.
+    const double design_left = board.block("playground")->sceneBoundingRect().left();
+    QVERIFY(board.block("dip0")->sceneBoundingRect().right() < design_left);
+    if (!shot.isEmpty()) {
+      QTest::qWait(300);
+      QString name = QString::fromLocal8Bit(shot);
+      name.replace(".png", "-auto.png");
+      QVERIFY(window.grab().save(name));
+    }
+  }
+
+  // The 65C02 and TMS9918 example, played with the arrow keys.
+  void aComputerWithSpritesRuns() {
+    if (!AHS_GUI_HDL_TESTS) QSKIP("needs the HDL toolchain");
+    const QString dir = QStringLiteral(WORK_DIR "/sprites");
+    for (const char* f : {"computer.sv", "cpu65c02.sv", "tms9918.sv", "program.hex",
+                          "sprites.ahs.json"})
+      write(dir + "/" + f, read(QStringLiteral(EXAMPLES_DIR "/sprites/") + f));
+    MainWindow window;
+    window.resize(1500, 950);
+    window.show();
+    BoardPanel& board = window.board();
+    SimulationController& sim = window.simulation();
+    QVERIFY(window.open_project(dir + "/sprites.ahs.json"));
+    QSignalSpy finished(&window.builder(), &BuildController::finished);
+    window.build();
+    QVERIFY(finished.wait(kBuildTimeout));
+    QVERIFY2(sim.loaded(), qPrintable(window.log().toPlainText()));
+    qobject_cast<QTabWidget*>(window.centralWidget())->setCurrentWidget(&board);
+    sim.run();
+    QTRY_VERIFY_WITH_TIMEOUT(
+        !board.state_of("monitor").empty() && board.state_of("monitor")[0] >= 3, 60000);
+    board.view()->setFocus();
+    QTest::keyPress(board.view(), Qt::Key_Up);
+    QTRY_COMPARE(window.signal_values().value_of("up.out"), QStringLiteral("1"));
+    QTest::qWait(1500);
+    const QByteArray shot = qgetenv("AHS_GUI_SCREENSHOT");
+    if (!shot.isEmpty()) {
+      QString name = QString::fromLocal8Bit(shot);
+      name.replace(".png", "-sprites.png");
+      QVERIFY(window.grab().save(name));
+    }
+    QTest::keyRelease(board.view(), Qt::Key_Up);
+    QTRY_COMPARE(window.signal_values().value_of("up.out"), QStringLiteral("0"));
+    if (!shot.isEmpty()) {
+      // The screen as characters, from video memory.
+      sim.pause();
+      qobject_cast<QTabWidget*>(window.centralWidget())->setCurrentWidget(&window.memory());
+      QTRY_VERIFY(!window.memory().image().isNull());
+      QTest::qWait(200);
+      QString name = QString::fromLocal8Bit(shot);
+      name.replace(".png", "-vram.png");
+      QVERIFY(window.grab().save(name));
+    }
   }
 
   void buildRunStepAndFixAnError() {

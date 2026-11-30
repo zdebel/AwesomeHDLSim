@@ -22,6 +22,8 @@ constexpr auto kPublishInterval = 15ms;
 constexpr auto kRateInterval = 500ms;
 // Time steps between looks at the wall clock.
 constexpr int kBatch = 64;
+// How far, in wall clock seconds, a slow simulation may lag and still catch up.
+constexpr double kMostOwed = 0.05;
 // How long, in wall clock seconds, a viewer perceives as one moment.
 constexpr double kMoment = 0.03;
 
@@ -70,6 +72,7 @@ SimulationRunner::SimulationRunner(SessionFactory factory) : factory_(std::move(
   session_ = make_session();
   for (const Signal& s : session_.watched) signals_.push_back({s.path, s.width});
   has_clock_ = session_.info.clock.has_value();
+  if (has_clock_) clock_hz_ = session_.info.clock->freq_hz;
   for (const auto& [path, m] : session_.memories) memory_list_.push_back({path, m.width, m.depth});
   if (session_.info.board) components_ = session_.info.board->components();
   publish();
@@ -272,9 +275,10 @@ void SimulationRunner::advance() {
   const auto start = Clock::now();
   // How far pacing allows the simulation to be by now.
   Time allowed = kForever;
-  if (!target_ && speed_ > 0) {
+  const double rate = speed_ > 0 ? speed_ : kFastest;
+  if (!target_) {
     const double elapsed = std::chrono::duration<double>(start - pace_wall_).count();
-    const double ahead = elapsed * speed_ * static_cast<double>(kSecond);
+    const double ahead = elapsed * rate * static_cast<double>(kSecond);
     allowed = ahead >= static_cast<double>(kForever - pace_time_)
                   ? kForever
                   : pace_time_ + static_cast<Time>(ahead);
@@ -289,7 +293,7 @@ void SimulationRunner::advance() {
           sim.run_until(*target_);
           target_.reset();
           state_ = RunState::Paused;
-        } else if (speed_ > 0) {
+        } else if (next ? *next <= kForever - 1 : speed_ > 0) {
           // Caught up with the wall clock: wait for it, or for a command. A
           // permit taken here is not missed: the thread keeps running and looks
           // at the queue next.
@@ -297,7 +301,11 @@ void SimulationRunner::advance() {
           static_cast<void>(wake_.try_acquire_for(kSlice));
         } else if (!next) {
           state_ = RunState::Paused;
-          message_ = "nothing is left to simulate: no clock or other event is pending";
+          // A clock stops scheduling when its next edge is out of range.
+          message_ = session_.info.clock && sim.now() > kForever / 2
+                         ? "the end of the simulated time range (2.5 hours) has been reached: "
+                           "reset to start over"
+                         : "nothing is left to simulate: no clock or other event is pending";
         } else {
           // Time itself is exhausted.
           state_ = RunState::Paused;
@@ -309,10 +317,21 @@ void SimulationRunner::advance() {
     }
     if (Clock::now() - start >= kSlice) break;
   }
-  // Too slow for the requested speed: do not try to catch up in a burst later.
-  if (!target_ && speed_ > 0) {
-    pace_wall_ = Clock::now();
-    pace_time_ = sim.now();
+  // Too slow for the requested speed: forget what is owed beyond a moment, so as
+  // not to catch up in a burst later. Forgetting all of it would let the next
+  // slice believe it is on time, and wait.
+  if (!target_) {
+    const auto now = Clock::now();
+    const double owed = std::chrono::duration<double>(now - pace_wall_).count() * rate *
+                            static_cast<double>(kSecond) -
+                        static_cast<double>(sim.now() - pace_time_);
+    const double most = kMostOwed * rate * static_cast<double>(kSecond);
+    if (owed > most) {
+      pace_wall_ = now;
+      pace_time_ = most >= static_cast<double>(kForever - sim.now())
+                       ? kForever
+                       : sim.now() + static_cast<Time>(most);
+    }
   }
 }
 

@@ -1,4 +1,4 @@
-// The build pipeline on real sources: acceptance criteria of phase 3.
+// The build pipeline on real sources.
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>

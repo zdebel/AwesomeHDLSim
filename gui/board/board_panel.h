@@ -4,8 +4,12 @@
 #pragma once
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QLabel>
 #include <QListWidget>
+#include <QMap>
+#include <QPushButton>
 #include <QString>
+#include <QTimer>
 #include <QWidget>
 #include <filesystem>
 #include <functional>
@@ -68,6 +72,33 @@ class BoardPanel : public QWidget {
                   const std::vector<ComponentState>& states,
                   const std::vector<std::shared_ptr<const ComponentFrame>>& frames);
 
+  // The values of the sources of wires, by "name.port": outputs of components
+  // and ports of the design. Wires and pins light up accordingly.
+  void set_values(const QMap<QString, Value>& values);
+  // While running, signals that are high flow along their wires.
+  void set_running(bool running);
+
+  // --- Playing. ---
+
+  // Adds a suitable component to every unwired port of the design: a clock,
+  // buttons, switches, LEDs, displays... Returns how many were added.
+  int auto_connect();
+  // The key operating a button or switch, empty if it has none.
+  QString key_of(const QString& id) const { return keys_.value(id); }
+  // A key was pressed or let go on the board. Returns whether it did something.
+  bool key(int code, bool down);
+  void release_keys();
+  bool key_of_code(int code) const;
+  // Shows the whole board, never larger than life. It stays fitted to the
+  // window until the user zooms or pans.
+  void fit();
+  void keep_view() { auto_fit_ = false; }
+  void view_resized() {
+    if (auto_fit_) fit();
+  }
+  // The colors have changed.
+  void restyle() { rebuild(); }
+
   // --- Access for the tests and the main window. ---
 
   QGraphicsView* view() const { return view_; }
@@ -94,6 +125,8 @@ class BoardPanel : public QWidget {
  Q_SIGNALS:
   // The board changed in a way the simulation must be rebuilt for.
   void board_changed();
+  // The space bar: run or pause.
+  void run_toggle_requested();
   void command(const QString& id, const ahs::ComponentCommand& command);
   // A component was selected, or nothing (empty).
   void component_selected(const QString& id);
@@ -118,6 +151,9 @@ class BoardPanel : public QWidget {
                                       QString* error = nullptr) const;
   const ProjectOverview::Component* find_component(const QString& id) const;
   void route_wires();
+  void assign_keys();
+  void show_values();
+  void animate();
   QString pin_at(const QPointF& at) const;
 
   QListWidget* palette_;
@@ -137,6 +173,13 @@ class BoardPanel : public QWidget {
   std::vector<BoardWireItem*> wires_;
   QGraphicsPathItem* rubber_ = nullptr;
   QString wire_start_;
+  QPushButton* connect_;
+  QMap<QString, QString> keys_;  // component id -> key
+  QMap<int, QString> held_;      // key code -> button held with it
+  QMap<QString, Value> values_;
+  QTimer animation_;
+  bool auto_fit_ = true;
+  double flow_ = 0;  // phase of the moving dashes
 };
 
 }  // namespace ahs::gui

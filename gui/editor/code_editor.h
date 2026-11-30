@@ -3,6 +3,10 @@
 #include <QPlainTextEdit>
 #include <QString>
 
+namespace KSyntaxHighlighting {
+class SyntaxHighlighter;
+}
+
 namespace ahs::gui {
 
 class CodeEditor : public QPlainTextEdit {
@@ -24,14 +28,17 @@ class CodeEditor : public QPlainTextEdit {
 
  protected:
   void resizeEvent(QResizeEvent* event) override;
+  void changeEvent(QEvent* event) override;
 
  private:
   void update_margin();
+  void apply_colors();
   void highlight_current_line();
 
   QString path_;
   bool crlf_ = false;
   QWidget* numbers_;
+  KSyntaxHighlighting::SyntaxHighlighter* highlighter_ = nullptr;
 };
 
 }  // namespace ahs::gui

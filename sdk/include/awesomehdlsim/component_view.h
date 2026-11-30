@@ -10,7 +10,7 @@
 
 namespace ahs {
 
-inline constexpr std::uint32_t kComponentViewApiVersion = 2;
+inline constexpr std::uint32_t kComponentViewApiVersion = 3;
 
 // Lets a view tell its simulation side what the user did.
 class ComponentViewContext {
@@ -35,6 +35,8 @@ class ComponentView {
                      ComponentViewContext& /*context*/) {
     return false;
   }
+  // The mouse moved after press() returned true.
+  virtual void drag(const QPointF& /*at*/, ComponentViewContext& /*context*/) {}
   virtual void release(ComponentViewContext& /*context*/) {}
   // The component has a new picture (null: none any more).
   virtual void set_frame(const ComponentFrame* /*frame*/) {}

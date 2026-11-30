@@ -66,21 +66,35 @@ bool CodeEditor::load(const QString& path, QString& error) {
   text.replace(QLatin1String("\r\n"), QLatin1String("\n"));
 
   path_ = path;
-  auto* highlighter = new KSyntaxHighlighting::SyntaxHighlighter(document());
-  const bool dark = palette().color(QPalette::Base).lightness() < 128;
-  highlighter->setTheme(repository().defaultTheme(
-      dark ? KSyntaxHighlighting::Repository::DarkTheme
-           : KSyntaxHighlighting::Repository::LightTheme));
+  delete highlighter_;
+  highlighter_ = new KSyntaxHighlighting::SyntaxHighlighter(document());
+  apply_colors();
   QString name = QFileInfo(path).fileName();
   // The project file is JSON with comments.
   if (name.endsWith(QLatin1String(".ahs.json"))) name = QStringLiteral("project.json");
-  highlighter->setDefinition(repository().definitionForFileName(name));
+  highlighter_->setDefinition(repository().definitionForFileName(name));
 
   setPlainText(text);
   setReadOnly(binary);
   document()->setModified(false);
   if (binary) error = tr("The file is not valid UTF-8; it is shown read-only.");
   return true;
+}
+
+void CodeEditor::apply_colors() {
+  if (!highlighter_) return;
+  const bool dark = palette().color(QPalette::Base).lightness() < 128;
+  highlighter_->setTheme(repository().defaultTheme(
+      dark ? KSyntaxHighlighting::Repository::DarkTheme
+           : KSyntaxHighlighting::Repository::LightTheme));
+  highlighter_->rehighlight();
+}
+
+void CodeEditor::changeEvent(QEvent* event) {
+  QPlainTextEdit::changeEvent(event);
+  if (event->type() != QEvent::PaletteChange) return;
+  apply_colors();
+  highlight_current_line();
 }
 
 bool CodeEditor::save(QString& error) {

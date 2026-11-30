@@ -303,10 +303,10 @@ TEST_CASE("a combinational loop through a module boundary is reported", "[design
                            Catch::Matchers::ContainsSubstring("loop_top.u_inv.y")));
 }
 
-// Known limitation, see section 4.2 of PLAN.md: instances are evaluated one at a
-// time while signals settle, so reconverging clock paths through different
-// modules can create a pulse that the flattened design does not have. If this
-// test starts failing, the limitation is gone: update the plan.
+// Known limitation: instances are evaluated one at a time while signals settle,
+// so reconverging clock paths through different modules can create a pulse that
+// the flattened design does not have. If this test starts failing, the
+// limitation is gone: update docs/project-file.md.
 TEST_CASE("known limitation: a gated clock through a module can glitch", "[designs]") {
   Loaded hier("glitch"), flat("glitch_flat");
   for (int i = 0; i < 10; ++i) {
@@ -317,7 +317,7 @@ TEST_CASE("known limitation: a gated clock through a module can glitch", "[desig
   CHECK(hier.get("pulses") != 0);
 }
 
-// --- Memory and video: the acceptance of phase 7, on the examples. -----------
+// --- Memory and video, on the examples. --------------------------------------
 
 namespace {
 
@@ -488,5 +488,44 @@ TEST_CASE("unread memories stay, and addresses outside a memory do no harm", "[d
   } while (s->commands != runner.commands_sent() || s->state == RunState::Running);
   CHECK(value("memory_edges.count") == 12);
   CHECK(value("memory_edges.q") == 0);
+}
+
+TEST_CASE("a 65C02 draws sprites through a TMS9918 on a VGA monitor", "[designs]") {
+  Example e("sprites");
+  const std::size_t monitor = e.component("monitor");
+  e.runner.watch_memory({{"computer.ram", 0, 64}, {"computer.vdp.vram", 0x1800, 768}});
+  e.runner.step_time(120 * kMillisecond);
+  const Snapshot& first = e.settled();
+  REQUIRE(first.memories.size() == 2);
+  // The program has put its title on the second line of the name table.
+  std::string title;
+  for (std::uint64_t i = 0; i < 13; ++i)
+    title += static_cast<char>(first.memories[1].word(0x1800 + 32 + 9 + i).to_uint64());
+  CHECK(title == "AWESOMEHDLSIM");
+  const std::shared_ptr<const ComponentFrame> frame = first.frames.at(monitor);
+  REQUIRE(frame);
+  // Chip pixel (x, y) covers the monitor pixels (64 + 2x, 48 + 2y) and around.
+  auto pixel = [&](int x, int y) {
+    return frame->pixels.at(static_cast<std::size_t>((48 + 2 * y) * 640 + 64 + 2 * x));
+  };
+  const std::uint32_t white = 0xffffffff, black = 0xff000000;
+  CHECK(frame->pixels.at(0) == black);                 // the border
+  CHECK(pixel(9 * 8 + 2, 8) == white);                 // the top of the "A"
+  CHECK(pixel(9 * 8 + 0, 8) == black);
+  CHECK(pixel(8, 23 * 8) == 0xffff7777);               // a brick, light red
+  // The ship starts at (120, 150); its twelfth row is solid.
+  CHECK(first.memories[0].word(0x10).to_uint64() == 120);
+  int solid = 0;
+  for (int x = 0; x < 16; ++x) solid += pixel(120 + x, 161) == white;
+  CHECK(solid == 16);
+
+  // Holding the left button flies the ship there.
+  e.runner.command_component("left", {"press", 1});
+  e.runner.step_time(200 * kMillisecond);
+  const Snapshot& later = e.settled();
+  const std::uint64_t x = later.memories[0].word(0x10).to_uint64();
+  CHECK(x < 90);
+  CHECK(x > 40);
+  CHECK(later.frames.at(monitor)->serial > frame->serial);
 }
 

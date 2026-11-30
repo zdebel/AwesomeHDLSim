@@ -102,6 +102,8 @@ class SimulationRunner {
   // Constant after construction.
   const std::vector<WatchedSignal>& signals() const { return signals_; }
   bool has_clock() const { return has_clock_; }
+  // The frequency of the reference clock, 0 without one.
+  double clock_hz() const { return clock_hz_; }
   const std::vector<Board::ComponentInfo>& components() const { return components_; }
 
   // Commands, all from one thread. They return false if the command queue is
@@ -114,7 +116,8 @@ class SimulationRunner {
   bool step_edges(std::uint64_t count);
   bool step_time(Time duration);
   bool reset();
-  // Simulated seconds per wall clock second; 0 runs as fast as possible.
+  // Simulated seconds per wall clock second; 0 runs as fast as possible, though
+  // not faster than kFastest, which only a nearly idle design reaches.
   bool set_speed(double ratio);
   // The memories of the design. Constant after construction.
   const std::vector<WatchedMemory>& memories() const { return memory_list_; }
@@ -137,6 +140,9 @@ class SimulationRunner {
     std::uint64_t dropped = 0;
   };
   static constexpr std::size_t kMessageLimit = 1000;
+  // With a slow clock an unlimited run would use up the range of simulated time
+  // (2.5 hours) within a blink.
+  static constexpr double kFastest = 100;
   Messages take_messages();
 
   // The latest state. Same thread as the commands; the reference stays valid
@@ -197,6 +203,7 @@ class SimulationRunner {
   SessionFactory factory_;
   std::vector<WatchedSignal> signals_;
   bool has_clock_ = false;
+  double clock_hz_ = 0;
   std::vector<Board::ComponentInfo> components_;
   std::vector<WatchedMemory> memory_list_;
 

@@ -1,5 +1,6 @@
 #include "app/main_window.h"
 
+#include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDockWidget>
@@ -15,6 +16,7 @@
 
 #include "app/qt_util.h"
 #include "app/settings.h"
+#include "app/theme.h"
 
 namespace ahs::gui {
 
@@ -24,6 +26,9 @@ constexpr int kStatusMilliseconds = 8000;
 // Step units other than a duration.
 constexpr qlonglong kStepEdges = -1;
 constexpr qlonglong kStepCycles = 0;
+// Speeds are simulated seconds per second, 0 for the maximum; negative ones are
+// cycles of the reference clock per second.
+constexpr double kRealTime = 1;
 
 QString project_filter() { return MainWindow::tr("Projects (*.ahs.json);;All files (*)"); }
 QString source_filter() {
@@ -70,7 +75,10 @@ MainWindow::MainWindow(QWidget* parent)
   views_->addTab(memory_, tr("Memory"));
   views_->addTab(editors_, tr("Sources"));
   views_->setCurrentWidget(editors_);
+  views_->setDocumentMode(true);
   setCentralWidget(views_);
+  // Before the actions, whose icons take their colors from the theme.
+  apply_theme(QSettings().value("ui/theme").toString());
   resize(1280, 820);
   create_docks();
   create_actions();
@@ -112,6 +120,13 @@ MainWindow::MainWindow(QWidget* parent)
   });
   connect(board_, &BoardPanel::component_selected, this,
           [this](const QString& id) { edit_component(id); });
+  connect(board_, &BoardPanel::run_toggle_requested, this, [this] {
+    if (pause_->isEnabled())
+      pause_->trigger();
+    else if (run_->isEnabled())
+      run_->trigger();
+  });
+  connect(simulation_, &SimulationController::loaded_changed, this, [this] { apply_speed(); });
   connect(board_, &BoardPanel::command, this,
           [this](const QString& id, const ComponentCommand& c) {
             simulation_->command_component(id, c);
@@ -158,6 +173,7 @@ MainWindow::MainWindow(QWidget* parent)
                          simulation_->state().frames);
     else
       board_->set_states({}, {}, {});
+    show_board_values();
     const Snapshot& s = simulation_->state();
     if (!simulation_->loaded())
       schematic_->set_values({});
@@ -214,10 +230,13 @@ void MainWindow::create_docks() {
 
 void MainWindow::create_actions() {
   auto action = [this](const QString& text, const QKeySequence& key, auto slot,
-                       QStyle::StandardPixmap icon = QStyle::SP_CustomBase) {
+                       std::optional<Glyph> icon = std::nullopt) {
     auto* a = new QAction(text, this);
     if (!key.isEmpty()) a->setShortcut(key);
-    if (icon != QStyle::SP_CustomBase) a->setIcon(style()->standardIcon(icon));
+    if (icon) {
+      a->setData(static_cast<int>(*icon));
+      a->setIcon(glyph_icon(*icon));
+    }
     connect(a, &QAction::triggered, this, slot);
     return a;
   };
@@ -235,7 +254,7 @@ void MainWindow::create_actions() {
             QFileDialog::getOpenFileName(this, tr("Open Project"), QString(), project_filter());
         if (!file.isEmpty()) open_project(file);
       },
-      QStyle::SP_DialogOpenButton);
+      Glyph::Open);
   close_ = action(tr("&Close Project"), {}, [this] { close_project(); });
   add_ = action(tr("&Add Files…"), {}, [this] {
     const QStringList files = QFileDialog::getOpenFileNames(
@@ -258,26 +277,32 @@ void MainWindow::create_actions() {
   });
   save_ = action(
       tr("&Save"), QKeySequence::Save, [this] { editors_->save_current(); },
-      QStyle::SP_DialogSaveButton);
+      Glyph::Save);
   save_all_ = action(tr("Save A&ll"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S),
                      [this] { editors_->save_all(); });
   settings_ = action(tr("Se&ttings…"), {}, [this] { show_settings_dialog(this); });
   quit_ = action(tr("&Quit"), QKeySequence::Quit, [this] { close(); });
 
   build_ = action(
-      tr("&Build"), QKeySequence(Qt::Key_F7), [this] { build(); }, QStyle::SP_BrowserReload);
+      tr("&Build"), QKeySequence(Qt::Key_F7), [this] { build(); }, Glyph::Build);
   cancel_ = action(tr("&Cancel Build"), {}, [this] { builder_->cancel(); },
-                   QStyle::SP_DialogCancelButton);
+                   Glyph::Cancel);
   run_ = action(
-      tr("&Run"), QKeySequence(Qt::Key_F5), [this] { simulation_->run(); }, QStyle::SP_MediaPlay);
+      tr("&Run"), QKeySequence(Qt::Key_F5), [this] { run_or_build(); }, Glyph::Run);
   pause_ = action(
       tr("&Pause"), QKeySequence(Qt::Key_F6), [this] { simulation_->pause(); },
-      QStyle::SP_MediaPause);
+      Glyph::Pause);
   step_ = action(
-      tr("&Step"), QKeySequence(Qt::Key_F10), [this] { step(); }, QStyle::SP_MediaSkipForward);
+      tr("&Step"), QKeySequence(Qt::Key_F10), [this] { step(); }, Glyph::Step);
   reset_ = action(
       tr("R&eset"), QKeySequence(Qt::SHIFT | Qt::Key_F5), [this] { simulation_->reset(); },
-      QStyle::SP_MediaSkipBackward);
+      Glyph::Reset);
+
+  auto_run_ = new QAction(tr("Run &After Building"), this);
+  auto_run_->setCheckable(true);
+  auto_run_->setChecked(QSettings().value("ui/runAfterBuild", true).toBool());
+  connect(auto_run_, &QAction::toggled, this,
+          [](bool on) { QSettings().setValue("ui/runAfterBuild", on); });
 
   QMenu* file = menuBar()->addMenu(tr("&File"));
   file->addActions({new_, open_, close_});
@@ -289,8 +314,21 @@ void MainWindow::create_actions() {
   project->addActions({add_, top_, build_, cancel_});
   QMenu* simulate = menuBar()->addMenu(tr("&Simulation"));
   simulate->addActions({run_, pause_, step_, reset_});
+  simulate->addSeparator();
+  simulate->addAction(auto_run_);
   QMenu* view = menuBar()->addMenu(tr("&View"));
   for (QDockWidget* d : findChildren<QDockWidget*>()) view->addAction(d->toggleViewAction());
+  view->addSeparator();
+  QMenu* looks = view->addMenu(tr("&Theme"));
+  auto* choice = new QActionGroup(this);
+  for (const Theme& t : themes()) {
+    QAction* a = looks->addAction(t.name);
+    a->setData(t.id);
+    a->setCheckable(true);
+    a->setChecked(t.id == theme().id);
+    choice->addAction(a);
+    connect(a, &QAction::triggered, this, [this, id = t.id] { choose_theme(id); });
+  }
 
   QToolBar* bar = addToolBar(tr("Main"));
   bar->setObjectName(QStringLiteral("main"));
@@ -320,16 +358,27 @@ void MainWindow::create_actions() {
   bar->addSeparator();
   bar->addWidget(new QLabel(tr(" Speed: ")));
   speed_ = new QComboBox;
-  speed_->setToolTip(tr("Simulated time per second of real time while running"));
+  speed_->setObjectName(QStringLiteral("speed"));
+  speed_->setToolTip(
+      tr("How fast to run: simulated time, or clock cycles, per second of real time"));
+  speed_->addItem(tr("real time"), kRealTime);
   speed_->addItem(tr("maximum"), 0.0);
-  speed_->addItem(tr("real time"), 1.0);
+  speed_->addItem(tr("1 cycle/s"), -1.0);
+  for (const int cycles : {4, 10, 100, 1000, 10000})
+    speed_->addItem(tr("%1 cycles/s").arg(cycles), -static_cast<double>(cycles));
   speed_->addItem(QStringLiteral("1 ms/s"), 1e-3);
   speed_->addItem(QString::fromUtf8("10 µs/s"), 1e-5);
   speed_->addItem(QString::fromUtf8("1 µs/s"), 1e-6);
   speed_->addItem(QStringLiteral("100 ns/s"), 1e-7);
   speed_->addItem(QStringLiteral("20 ns/s"), 2e-8);
-  connect(speed_, &QComboBox::currentIndexChanged, this,
-          [this] { simulation_->set_speed(speed_->currentData().toDouble()); });
+  speed_->setMaxVisibleItems(20);
+  speed_->setCurrentIndex(std::max(
+      speed_->findText(QSettings().value("ui/speed").toString()), 0));
+  connect(speed_, &QComboBox::currentTextChanged, this, [this](const QString& text) {
+    QSettings().setValue("ui/speed", text);
+    apply_speed();
+  });
+  apply_speed();
   bar->addWidget(speed_);
 }
 
@@ -544,6 +593,7 @@ void MainWindow::build() {
   if (project_.isEmpty() || builder_->running()) return;
   if (!editors_->save_all()) return;
   // The running simulation belongs to the previous sources.
+  run_when_built_ = false;
   manifest_.clear();
   simulation_->unload();
   schematic_->set_values({});
@@ -595,11 +645,57 @@ void MainWindow::build_finished(const BuildOutcome& outcome) {
     load_top_ports(r.manifest.parent_path() / "netlist_full.json");
     manifest_ = r.manifest;
     load_simulation();
+    if (simulation_->loaded() && (run_when_built_ || auto_run_->isChecked()))
+      simulation_->run();
   } catch (const std::exception& e) {
     report(QString::fromUtf8(e.what()));
   }
   update_actions();
   update_status();
+}
+
+void MainWindow::apply_speed() {
+  double speed = speed_->currentData().toDouble();
+  if (speed < 0) {
+    // Cycles per second need the clock; without one, real time.
+    const double hz = simulation_->loaded() ? simulation_->runner().clock_hz() : 0;
+    speed = hz > 0 ? -speed / hz : kRealTime;
+  }
+  simulation_->set_speed(speed);
+}
+
+// Run also builds what has not been built.
+void MainWindow::run_or_build() {
+  if (simulation_->loaded()) {
+    simulation_->run();
+    return;
+  }
+  build();
+  run_when_built_ = builder_->running();
+}
+
+void MainWindow::choose_theme(const QString& id) {
+  QSettings().setValue("ui/theme", id);
+  apply_theme(id);
+  for (QAction* a : findChildren<QAction*>())
+    if (a->data().typeId() == QMetaType::Int)
+      a->setIcon(glyph_icon(static_cast<Glyph>(a->data().toInt())));
+  board_->restyle();
+  schematic_->restyle();
+}
+
+// Outputs of components and ports of the design are what drives the board.
+void MainWindow::show_board_values() {
+  QMap<QString, Value> values;
+  if (simulation_->loaded()) {
+    const std::vector<WatchedSignal>& signals_ = simulation_->runner().signals();
+    const std::vector<Value>& now = simulation_->state().values;
+    for (std::size_t i = 0; i < signals_.size() && i < now.size(); ++i)
+      values[qs(signals_[i].path)] = now[i];
+  }
+  board_->set_values(values);
+  board_->set_running(simulation_->loaded() &&
+                      simulation_->state().state == RunState::Running);
 }
 
 void MainWindow::step() {
@@ -625,7 +721,7 @@ void MainWindow::update_actions() {
   save_all_->setEnabled(editors_->count() > 0);
   build_->setEnabled(open && !building);
   cancel_->setEnabled(building);
-  run_->setEnabled(loaded && state == RunState::Paused);
+  run_->setEnabled(loaded ? state == RunState::Paused : open && !building);
   pause_->setEnabled(loaded && state == RunState::Running);
   step_->setEnabled(loaded && state == RunState::Paused);
   reset_->setEnabled(loaded);

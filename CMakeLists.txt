@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(AwesomeHDLSim VERSION 0.1.0 LANGUAGES CXX)
+project(AwesomeHDLSim VERSION 0.0.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,7 +12,6 @@ endif()
 
 set(AHS_OSS_CAD_ROOT "$ENV{HOME}/tools/oss-cad-suite" CACHE PATH
     "Root of the pinned OSS CAD Suite installation")
-option(AHS_BUILD_SPIKE "Build the phase 1 proof of concept (needs OSS CAD Suite)" ON)
 option(AHS_BUILD_TESTS "Build the unit and end-to-end tests" ON)
 option(AHS_HDL_TESTS "Build the tests that compile HDL (needs OSS CAD Suite)" ON)
 option(AHS_BUILD_GUI "Build the Qt application (needs Qt 6 and KSyntaxHighlighting)" ON)
@@ -38,8 +37,4 @@ endif()
 
 if(AHS_BUILD_TESTS)
   add_subdirectory(tests)
-endif()
-
-if(AHS_BUILD_SPIKE)
-  add_subdirectory(spike)
 endif()

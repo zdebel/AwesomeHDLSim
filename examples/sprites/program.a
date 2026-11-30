@@ -1,0 +1,533 @@
+; Sprites over a starfield: fly the ship with the arrows (X for turbo) through
+; seven bouncing things. Every hit lights up the border and counts on the LEDs;
+; LED 7 shows the video processor's own collision flag.
+;
+; Assemble with ACME: sh assemble.sh
+
+        !cpu w65c02
+        !to "program.bin", plain
+
+VDP_DATA    = $8000
+VDP_CONTROL = $8001
+BUTTONS     = $8010
+LEDS        = $8020
+
+; Where the video memory holds what (set by the registers below).
+PATTERNS    = $0000
+NAMES       = $1800
+ATTRIBUTES  = $1b00
+COLORS      = $2000
+SPRITES     = $3800
+
+COUNT       = 8             ; objects: the ship and seven others
+BLACK       = $01
+RED         = $06
+
+; --- zero page ----------------------------------------------------------------
+frame       = $00           ; set by the interrupt
+vstatus     = $01           ; the video status it read
+source      = $02           ; two bytes
+random      = $04           ; two bytes
+keys        = $06
+score       = $07
+flash       = $08           ; frames the border stays red
+first       = $09           ; which object is listed first after the ship
+step        = $0a
+counter     = $0b
+pos_x       = $10           ; one byte per object, in each of these
+pos_y       = $18
+vel_x       = $20
+vel_y       = $28
+
+        * = $e000
+
+reset:  sei
+        cld
+        ldx #$ff
+        txs
+        stz frame
+        stz vstatus
+        stz score
+        stz flash
+        stz first
+        stz LEDS
+
+        ; Registers, with the display still blank.
+        ldx #0
+-       lda registers,x
+        sta VDP_CONTROL
+        txa
+        ora #$80
+        sta VDP_CONTROL
+        inx
+        cpx #8
+        bne -
+
+        ; Clear all 16 KB.
+        ldx #<0
+        lda #>0
+        jsr write_at
+        ldx #64
+        ldy #0
+-       stz VDP_DATA
+        iny
+        bne -
+        dex
+        bne -
+
+        jsr load_glyphs
+        jsr load_colors
+        jsr draw_stars
+        jsr draw_texts
+        jsr load_sprites
+
+        ; The objects start as the table says.
+        ldx #COUNT-1
+-       lda start_x,x
+        sta pos_x,x
+        lda start_y,x
+        sta pos_y,x
+        lda start_vx,x
+        sta vel_x,x
+        lda start_vy,x
+        sta vel_y,x
+        dex
+        bpl -
+        jsr show_sprites
+
+        lda #$e2            ; display on, interrupt, 16x16 sprites
+        sta VDP_CONTROL
+        lda #$81
+        sta VDP_CONTROL
+        cli
+
+; --- once a frame -------------------------------------------------------------
+main:   wai
+        lda frame
+        beq main
+        stz frame
+
+        jsr show_sprites    ; while the screen is blank
+        jsr show_border
+        jsr show_score
+        jsr move_ship
+        jsr move_others
+        jsr check_hits
+        bra main
+
+irq:    pha
+        lda VDP_CONTROL     ; reading the status acknowledges the interrupt
+        sta vstatus
+        lda #1
+        sta frame
+        pla
+nmi:    rti
+
+; --- helpers ------------------------------------------------------------------
+; Sets the video address for writing: low byte in X, high byte in A.
+write_at:
+        stx VDP_CONTROL
+        ora #$40
+        sta VDP_CONTROL
+        rts
+
+; Copies Y bytes (0: 256) from (source) to the video memory.
+copy:   phy
+        plx                 ; X = number of bytes
+        ldy #0
+-       lda (source),y
+        sta VDP_DATA
+        iny
+        dex
+        bne -
+        rts
+
+        !zone
+load_glyphs:
+        lda #<glyphs
+        sta source
+        lda #>glyphs
+        sta source+1
+.next:  lda (source)        ; the character, 0 ends the list
+        beq .done
+        ; Its pattern lies at 8 times the code.
+        stz step
+        asl
+        rol step
+        asl
+        rol step
+        asl
+        rol step
+        tax
+        lda step
+        jsr write_at
+        inc source
+        bne +
+        inc source+1
++       ldy #8
+        jsr copy
+        clc
+        lda source
+        adc #8
+        sta source
+        bcc .next
+        inc source+1
+        bra .next
+.done:  rts
+
+        !zone
+load_colors:
+        ldx #<COLORS
+        lda #>COLORS
+        jsr write_at
+        ldx #0
+-       lda colors,x
+        sta VDP_DATA
+        inx
+        cpx #32
+        bne -
+        rts
+
+; Scatters stars over the name table with a 16 bit shift register.
+        !zone
+draw_stars:
+        lda #$ac
+        sta random
+        lda #$e1
+        sta random+1
+        ldx #<NAMES
+        lda #>NAMES
+        jsr write_at
+        ldx #3              ; 3 * 256 characters
+        ldy #0
+.cell:  phx
+        ldx #5              ; some steps, so that neighbours differ
+-       lsr random+1
+        ror random
+        bcc +
+        lda random+1
+        eor #$b4
+        sta random+1
++       dex
+        bne -
+        plx
+        lda random
+        and #$1f
+        cmp #2
+        bcs .empty
+        ora #$80            ; character $80 or $81
+        bra .put
+.empty: lda #0
+.put:   sta VDP_DATA
+        iny
+        bne .cell
+        dex
+        bne .cell
+        rts
+
+        !zone
+draw_texts:
+        ldx #<(NAMES + 1*32 + 9)
+        lda #>(NAMES + 1*32 + 9)
+        jsr write_at
+        ldx #0
+-       lda title,x
+        beq +
+        sta VDP_DATA
+        inx
+        bra -
++       ldx #<(NAMES + 2*32 + 8)
+        lda #>(NAMES + 2*32 + 8)
+        jsr write_at
+        ldx #0
+-       lda subtitle,x
+        beq +
+        sta VDP_DATA
+        inx
+        bra -
++       ldx #<(NAMES + 21*32 + 6)
+        lda #>(NAMES + 21*32 + 6)
+        jsr write_at
+        ldx #0
+-       lda help,x
+        beq +
+        sta VDP_DATA
+        inx
+        bra -
++       ; A floor of bricks.
+        ldx #<(NAMES + 23*32)
+        lda #>(NAMES + 23*32)
+        jsr write_at
+        ldx #32
+        lda #$88
+-       sta VDP_DATA
+        dex
+        bne -
+        rts
+
+load_sprites:
+        ldx #<SPRITES
+        lda #>SPRITES
+        jsr write_at
+        lda #<shapes
+        sta source
+        lda #>shapes
+        sta source+1
+        ldy #3*32
+        jmp copy
+
+; Writes the sprite table. The ship comes first; the others take turns, so that
+; when more than four share a line they flicker instead of vanishing.
+        !zone
+show_sprites:
+        ldx #<ATTRIBUTES
+        lda #>ATTRIBUTES
+        jsr write_at
+        ldx #0
+        jsr show_one
+        inc first
+        lda first
+        and #7
+        sta first
+        lda #COUNT-1
+        sta counter
+        ldx first
+.next:  cpx #0              ; objects 1 to 7, starting anywhere
+        bne +
+        ldx #1
++       jsr show_one
+        inx
+        cpx #COUNT
+        bne +
+        ldx #1
++       dec counter
+        bne .next
+        lda #$d0            ; ends the list
+        sta VDP_DATA
+        rts
+
+        !zone
+show_one:
+        lda pos_y,x
+        dec                 ; a sprite appears one line below its Y
+        sta VDP_DATA
+        lda pos_x,x
+        sta VDP_DATA
+        lda sprite_name,x
+        sta VDP_DATA
+        lda sprite_color,x
+        sta VDP_DATA
+        rts
+
+show_border:
+        lda #BLACK
+        ldx flash
+        beq +
+        dec flash
+        lda #RED
++       sta VDP_CONTROL
+        lda #$87
+        sta VDP_CONTROL
+        rts
+
+show_score:
+        lda vstatus
+        and #$20            ; the collision flag
+        asl
+        asl                 ; to bit 7
+        sta step
+        lda score
+        and #$7f
+        ora step
+        sta LEDS
+        rts
+
+        !zone
+move_ship:
+        lda BUTTONS
+        sta keys
+        lda #4
+        bbr4 keys, +        ; fire: twice as fast
+        lda #8
++       sta step
+        bbr0 keys, .right
+        lda pos_x
+        sec
+        sbc step
+        bcs +
+        lda #0
++       sta pos_x
+.right: bbr1 keys, .up
+        lda pos_x
+        clc
+        adc step
+        cmp #240
+        bcc +
+        lda #240
++       sta pos_x
+.up:    bbr2 keys, .down
+        lda pos_y
+        sec
+        sbc step
+        cmp #24
+        bcs +
+        lda #24
++       sta pos_y
+.down:  bbr3 keys, .done
+        lda pos_y
+        clc
+        adc step
+        cmp #168
+        bcc +
+        lda #168
++       sta pos_y
+.done:  rts
+
+; Each coordinate turns around at its limits.
+        !zone
+move_others:
+        ldx #COUNT-1
+.next:  lda pos_x,x
+        clc
+        adc vel_x,x
+        sta pos_x,x
+        cmp #4
+        bcc .left
+        cmp #237
+        bcc .y
+        lda vel_x,x
+        bmi .y              ; already on the way back
+        bra .turn_x
+.left:  lda vel_x,x
+        bpl .y
+.turn_x:
+        lda #0
+        sec
+        sbc vel_x,x
+        sta vel_x,x
+.y:     lda pos_y,x
+        clc
+        adc vel_y,x
+        sta pos_y,x
+        cmp #28
+        bcc .top
+        cmp #165
+        bcc .done
+        lda vel_y,x
+        bmi .done
+        bra .turn_y
+.top:   lda vel_y,x
+        bpl .done
+.turn_y:
+        lda #0
+        sec
+        sbc vel_y,x
+        sta vel_y,x
+.done:  dex
+        bne .next           ; not the ship
+        rts
+
+; Whoever comes within 11 pixels of the ship is thrown to the other side.
+        !zone
+check_hits:
+        ldx #COUNT-1
+.next:  lda pos_x,x
+        sec
+        sbc pos_x
+        bcs +
+        eor #$ff
+        inc
++       cmp #12
+        bcs .miss
+        lda pos_y,x
+        sec
+        sbc pos_y
+        bcs +
+        eor #$ff
+        inc
++       cmp #12
+        bcs .miss
+        inc score
+        lda #8
+        sta flash
+        lda pos_x           ; far from the ship
+        eor #$80
+        cmp #224
+        bcc +
+        lda #200
++       sta pos_x,x
+.miss:  dex
+        bne .next
+        rts
+
+; --- data ---------------------------------------------------------------------
+; R0 to R7: Graphics I, display off for now, then the table addresses.
+registers:
+        !byte $00, $82, NAMES >> 10, COLORS >> 6, PATTERNS >> 11
+        !byte ATTRIBUTES >> 7, SPRITES >> 11, BLACK
+
+; Foreground and background color of every 8 characters.
+colors:
+        !fill 16, $f0       ; text: white
+        !byte $b0           ; $80: stars, light yellow
+        !byte $96           ; $88: bricks, light red on dark red
+        !fill 14, $f0
+
+title:      !text "AWESOMEHDLSIM", 0
+subtitle:   !text "65C02 + TMS9918A", 0
+help:       !text "ARROWS MOVE X TURBO", 0
+
+; The objects: 0 is the ship.
+start_x:    !byte 120,  20,  60, 200, 150,  90, 180,  40
+start_y:    !byte 150,  40,  80,  50, 100, 130,  70, 110
+start_vx:   !byte   0,   2, $ff,   1, $fe,   1, $ff,   2
+start_vy:   !byte   0,   1,   2,   1,   1, $ff, $fe, $ff
+sprite_name:    !byte 0, 4, 8, 4, 8, 4, 8, 4
+sprite_color:   !byte 15, 8, 3, 11, 13, 7, 10, 9
+
+; 16x16 sprites: the left half from top to bottom, then the right half.
+shapes:
+        ; the ship
+        !byte $01,$01,$03,$03,$07,$07,$0d,$0d,$1f,$3f,$7f,$ff,$e7,$c3,$80,$00
+        !byte $80,$80,$c0,$c0,$e0,$e0,$b0,$b0,$f8,$fc,$fe,$ff,$e7,$c3,$01,$00
+        ; a ball
+        !byte $07,$1f,$3c,$70,$67,$ef,$ee,$ff,$ff,$ff,$ff,$7f,$7f,$3f,$1f,$07
+        !byte $e0,$f8,$fc,$fe,$fe,$ff,$ff,$ff,$ff,$ff,$ff,$fe,$fe,$fc,$f8,$e0
+        ; an invader
+        !byte $0c,$0c,$03,$03,$0f,$0f,$3c,$3c,$ff,$ff,$cf,$cf,$cc,$cc,$03,$03
+        !byte $30,$30,$c0,$c0,$f0,$f0,$3c,$3c,$ff,$ff,$f3,$f3,$33,$33,$c0,$c0
+
+; 8x8 characters, each after its code.
+glyphs:
+        !byte $80, $00,$00,$00,$10,$00,$00,$00,$00     ; a faint star
+        !byte $81, $00,$10,$10,$7c,$10,$10,$00,$00     ; a bright one
+        !byte $88, $fe,$fe,$fe,$00,$ef,$ef,$ef,$00     ; bricks
+        !byte '+', $00,$10,$10,$7c,$10,$10,$00,$00
+        !byte '0', $38,$44,$4c,$54,$64,$44,$38,$00
+        !byte '1', $10,$30,$10,$10,$10,$10,$38,$00
+        !byte '2', $38,$44,$04,$08,$10,$20,$7c,$00
+        !byte '5', $7c,$40,$78,$04,$04,$44,$38,$00
+        !byte '6', $18,$20,$40,$78,$44,$44,$38,$00
+        !byte '8', $38,$44,$44,$38,$44,$44,$38,$00
+        !byte '9', $38,$44,$44,$3c,$04,$08,$30,$00
+        !byte 'A', $38,$44,$44,$7c,$44,$44,$44,$00
+        !byte 'B', $78,$44,$44,$78,$44,$44,$78,$00
+        !byte 'C', $38,$44,$40,$40,$40,$44,$38,$00
+        !byte 'D', $78,$44,$44,$44,$44,$44,$78,$00
+        !byte 'E', $7c,$40,$40,$78,$40,$40,$7c,$00
+        !byte 'H', $44,$44,$44,$7c,$44,$44,$44,$00
+        !byte 'I', $38,$10,$10,$10,$10,$10,$38,$00
+        !byte 'L', $40,$40,$40,$40,$40,$40,$7c,$00
+        !byte 'M', $44,$6c,$54,$54,$44,$44,$44,$00
+        !byte 'O', $38,$44,$44,$44,$44,$44,$38,$00
+        !byte 'R', $78,$44,$44,$78,$50,$48,$44,$00
+        !byte 'S', $3c,$40,$40,$38,$04,$04,$78,$00
+        !byte 'T', $7c,$10,$10,$10,$10,$10,$10,$00
+        !byte 'U', $44,$44,$44,$44,$44,$44,$38,$00
+        !byte 'V', $44,$44,$44,$44,$44,$28,$10,$00
+        !byte 'W', $44,$44,$44,$54,$54,$6c,$44,$00
+        !byte 'X', $44,$44,$28,$10,$28,$44,$44,$00
+        !byte 0
+
+        * = $fffa
+        !word nmi, reset, irq

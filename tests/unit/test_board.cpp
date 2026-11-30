@@ -69,8 +69,9 @@ BoardComponent part(const std::string& id, const std::string& type, ParamTexts p
 TEST_CASE("the built-in components are plugins") {
   std::vector<std::string> names;
   for (const ComponentType* t : registry()->types()) names.push_back(t->type);
-  CHECK(names == std::vector<std::string>{"button", "clock", "led_bar", "reset", "rom",
-                                          "seven_segment", "switch", "uart", "vga"});
+  CHECK(names == std::vector<std::string>{"button", "clock", "dip", "led_bar", "led_matrix",
+                                          "reset", "rom", "seven_segment", "slider", "switch",
+                                          "uart", "vga"});
   ComponentRegistry other;
   CHECK_THROWS_AS(other.load_directory("/nonexistent"), Error);
 }
@@ -333,3 +334,72 @@ TEST_CASE("a runner passes commands to components and reports their states") {
   s = settled();
   CHECK(s.components[1] == ComponentState{0});
 }
+
+TEST_CASE("switch banks and sliders drive buses") {
+  Bench b;
+  Project p;
+  p.components = {part("dip0", "dip", {{"count", "4"}, {"value", "5"}}),
+                  part("knob", "slider", {{"width", "4"}, {"value", "99"}}),
+                  part("low", "dip", {{"count", "2"}, {"active_low", "true"}})};
+  p.wires = {{"dip0.out", "top.a[3:0]"}, {"knob.out", "top.a[7:4]"}};
+  b.build(p);
+  CHECK(b.get("top.a") == 0xf5);  // a value too large is cut to the largest
+  CHECK(b.get("low.out") == 3);
+  b.board->command("dip0", {"toggle", 1});
+  b.board->command("dip0", {"toggle", 7});  // there is no such switch
+  b.board->command("knob", {"set", 0.4});
+  b.board->command("low", {"set", 1});
+  CHECK(b.get("top.a") == 0x67);
+  CHECK(b.get("low.out") == 2);
+  CHECK(b.state("dip0") == ComponentState{1, 1, 1, 0});
+  CHECK(b.state("knob") == ComponentState{6, 0.4});
+  b.board->command("knob", {"set", 7});
+  CHECK(b.get("knob.out") == 15);
+}
+
+TEST_CASE("an LED matrix keeps what was scanned") {
+  Bench b;
+  Project p;
+  p.components = {part("row", "dip", {{"count", "2"}}), part("col", "dip", {{"count", "2"}}),
+                  part("m", "led_matrix",
+                       {{"rows", "2"}, {"cols", "2"}, {"persistence", "10us"}})};
+  p.wires = {{"row.out", "m.row"}, {"col.out", "m.col"}};
+  b.build(p);
+  CHECK(b.state("m") == ComponentState{0, 0, 0, 0});
+  b.board->command("row", {"set", 1});
+  b.board->command("col", {"set", 2});
+  CHECK(b.state("m") == ComponentState{0, 1, 0, 0});
+  // The next row: the first one fades.
+  b.board->command("col", {"set", 0});
+  b.board->command("row", {"set", 2});
+  b.board->command("col", {"set", 1});
+  b.sim.run_until(b.sim.now() + 10 * kMicrosecond);
+  const ComponentState later = b.state("m");
+  CHECK(later[1] == Approx(0.368).margin(0.01));
+  CHECK(later[2] == 1);
+  CHECK(later[0] == 0);
+}
+
+TEST_CASE("an unlimited run of a slow clock does not race to the end of time") {
+  auto library = std::make_shared<std::shared_ptr<ModuleLibrary>>(
+      ModuleLibrary::adopt(fake::Module<fake::Wide>::vtable()));
+  SimulationRunner runner([library](Simulator& sim) {
+    const InstanceId root = sim.add_instance(*library, "top");
+    Project p;
+    p.components = {{"clk0", "clock", {{"freq_hz", "10"}}}};
+    p.wires = {{"clk0.out", "top.a[0]"}};
+    SessionInfo info;
+    info.board = std::make_shared<Board>(sim, p, root, registry());
+    info.clock = info.board->reference_clock();
+    return info;
+  });
+  CHECK(runner.clock_hz() == 10);
+  runner.run();
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  const Snapshot& s = runner.snapshot();
+  CHECK(s.state == RunState::Running);
+  // At most 100 times real time, with room for a loaded machine.
+  CHECK(s.time > kSecond);
+  CHECK(s.time < 60 * kSecond);
+}
+

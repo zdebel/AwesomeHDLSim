@@ -38,6 +38,8 @@ class SchematicPanel : public QWidget {
   void set_show_logic(bool show);
   void reset_positions();
   void fit();
+  // The colors have changed.
+  void restyle();
 
   // The signals whose values the view wants, and their values in that order.
   std::vector<std::string> probe_paths() const { return probes_; }

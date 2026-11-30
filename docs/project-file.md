@@ -123,6 +123,8 @@ branch does not appear, and the report does not say which assertion of the insta
 - Hierarchical references into another module (`u_sub.signal`) are rejected: modules are
   compiled separately.
 - `inout` ports and tri-state logic are not supported.
+- A clock gated or multiplexed along paths through several modules can show a pulse that the
+  flattened design does not have. List the module that contains those paths under `fused`.
 - Names of source files must not contain spaces or other special characters; directory
   names may.
 - `fused` names instances, but the flattening applies to their module. Where one module

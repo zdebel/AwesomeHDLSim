@@ -16,6 +16,7 @@ add_library(ahs_gui STATIC
   app/panels.cpp
   app/settings.cpp
   app/simulation_controller.cpp
+  app/theme.cpp
   editor/code_editor.cpp
   editor/editor_tabs.cpp
   memview/memory_panel.cpp

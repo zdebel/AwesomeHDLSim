@@ -1,0 +1,45 @@
+{
+  "name": "playground",
+  "top": "playground",
+  "sources": [{ "path": "playground.sv" }],
+  "board": {
+    "components": [
+      { "id": "clk0", "type": "clock", "params": { "freq_hz": 1000 } },
+      { "id": "reset", "type": "button", "params": { "key": "R" } },
+      { "id": "count", "type": "button", "params": { "bounce": "2ms" } },
+      { "id": "speed", "type": "slider", "params": { "width": 8, "value": 180 } },
+      { "id": "trail", "type": "switch", "params": { "on": true } },
+      { "id": "freeze", "type": "switch" },
+      { "id": "matrix", "type": "led_matrix", "params": { "color": "yellow" } },
+      { "id": "display", "type": "seven_segment", "params": { "digits": 2 } },
+      { "id": "lights", "type": "led_bar", "params": { "count": 8, "color": "green" } }
+    ],
+    "wires": [
+      { "from": "clk0.out", "to": "playground.clk" },
+      { "from": "reset.out", "to": "playground.rst" },
+      { "from": "count.out", "to": "playground.button" },
+      { "from": "speed.out", "to": "playground.speed" },
+      { "from": "trail.out", "to": "playground.trail" },
+      { "from": "freeze.out", "to": "playground.freeze" },
+      { "from": "playground.row", "to": "matrix.row" },
+      { "from": "playground.col", "to": "matrix.col" },
+      { "from": "playground.seg", "to": "display.seg" },
+      { "from": "playground.sel", "to": "display.sel" },
+      { "from": "playground.leds", "to": "lights.in" }
+    ]
+  },
+  "layout": {
+    "board": {
+      "playground": [330, 150],
+      "clk0": [30, 30],
+      "reset": [40, 120],
+      "count": [40, 220],
+      "speed": [20, 320],
+      "trail": [40, 430],
+      "freeze": [40, 510],
+      "matrix": [650, 30],
+      "display": [650, 260],
+      "lights": [650, 410]
+    }
+  }
+}

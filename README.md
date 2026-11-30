@@ -1,11 +1,47 @@
 # AwesomeHDLSim
 
-A Verilog/VHDL simulator with a Qt GUI. See [PLAN.md](PLAN.md) for the design and phases.
+A Verilog, SystemVerilog and VHDL simulator you can play with. It compiles your design to
+native code and puts it on a virtual board with buttons, switches, LEDs, displays, a VGA
+monitor and a serial terminal, all running live.
 
-Status: phases 1 (proof of concept, see [docs/phase1-spike.md](docs/phase1-spike.md)),
-2 (simulation engine), 3 (compiler), 4 (GUI), 5 (schematic), 6 (components and board) and
-7 (memory and video) are done: projects are built and simulated with `ahs-run` or in the
-application `ahs-gui`. Linux only for now.
+![The board: wires light up while the design runs](docs/images/playground.png)
+
+**Version 0.0.1**, for Linux (including WSL on Windows).
+
+## Features
+
+- **Compiled simulation:** every module becomes a native library through
+  [Yosys](https://github.com/YosysHQ/yosys) CXXRTL and GHDL; only changed modules are rebuilt.
+  Mixed Verilog and VHDL, several clocks, logic on both clock edges.
+- **A board to play on:** drag components, wire them, or let "Auto-connect" do it. Wires carry
+  light, buttons and switches follow the keyboard.
+- **Components:** clock, reset, buttons, switches, DIP switches, slider, LEDs, LED matrix,
+  7-segment displays, ROM, UART terminal, VGA monitor.
+- **Insight:** a live schematic with drill-down into the hierarchy, and a memory viewer showing
+  words, pictures or text screens.
+- **Themes**, dark by default, and a command line tool (`ahs-run`) for scripts and CI.
+
+## Examples
+
+A 65C02 computer with a TMS9918A video processor, flying sprites on the VGA monitor
+([examples/sprites](examples/sprites/)):
+
+![A 65C02 and TMS9918A drawing sprites](docs/images/sprites.png)
+
+| Example | Shows |
+|---|---|
+| [`playground`](examples/playground/) | a toy: a bouncing ball, running lights and a counter; slider, button and switches |
+| [`sprites`](examples/sprites/) | a 65C02 computer with a TMS9918A: fly a ship with the arrows (X for turbo) |
+| [`uart_echo`](examples/uart_echo/) | a UART that greets and echoes: type in the Terminal panel |
+| [`vga_pattern`](examples/vga_pattern/) | a 640×480 test picture on a VGA monitor |
+| [`framebuffer`](examples/framebuffer/) | a picture drawn into video memory: see the Memory tab |
+| [`rom_leds`](examples/rom_leds/) | LEDs following a pattern that a ROM component loads into the design |
+
+Open one with `build/gui/ahs-gui examples/<name>/<name>.ahs.json`, click the board and press F5.
+
+The schematic of a hierarchical design, with live values:
+
+![The schematic view](docs/images/schematic.png)
 
 ## Building (Linux or WSL)
 
@@ -24,9 +60,6 @@ The GUI needs Qt 6.4 or newer and KSyntaxHighlighting; without them it is skippe
 
 ```sh
 bash scripts/build.sh                   # configure, build, test
-build/spike/spike-loader                # blinky in the console
-build/spike/spike-tests
-build/spike/spike-bench
 ```
 
 Do not `source oss-cad-suite/environment` in the shell used for building: the suite ships
@@ -35,26 +68,49 @@ its own compiler tools and libraries.
 On `/mnt/c` under WSL, a build directory on the Linux file system is faster:
 `AHS_BUILD_DIR=~/ahs-build bash scripts/build.sh`.
 
-Without the HDL toolchain, configure with `-DAHS_BUILD_SPIKE=OFF -DAHS_HDL_TESTS=OFF`; the
-engine and its unit tests still build.
+Without the HDL toolchain, configure with `-DAHS_HDL_TESTS=OFF`; the engine and its unit
+tests still build.
 
 nlohmann/json and Catch2 are taken from the system if installed, otherwise downloaded at
 configure time.
 
+## How it works
+
+| Directory | Contents |
+|---|---|
+| `sdk/` | the interfaces of compiled modules and of components |
+| `core/` | the simulation engine: libraries, scheduler, board, runner (no Qt) |
+| `compiler/` | drives Yosys, GHDL, the C++ compiler and Ninja; caches libraries |
+| `schematic/` | netlist to drawing (no Qt) |
+| `components/` | the board components, each a simulation plugin and a view plugin |
+| `gui/`, `cli/` | the application `ahs-gui` and the command line tool `ahs-run` |
+
+Every module of a design is compiled into a shared library of its own. The engine creates the
+instances, connects them and the board, and runs delta cycles until signals settle before
+registers take their new values.
+
 ## The application
+
+Open a project and press Run (F5): it is built if needed and starts. The Board tab is where you
+play with it.
 
 ```sh
 export AHS_NINJA=~/tools/venv/bin/ninja     # only if ninja is not on the PATH
-build/gui/ahs-gui tests/e2e/projects/blinky.ahs.json
+build/gui/ahs-gui examples/playground/playground.ahs.json
 ```
 
-Build with F7, then Run (F5), Pause (F6), Step (F10) and Reset (Shift+F5). Step advances by
-clock edges (half cycles, so that logic on both edges can be followed), by whole cycles, which
-end after a rising edge, or by time; with several clocks it is the first one of the board.
-The step size and
-the speed (from as fast as possible down to 20 ns of simulation per second) are in the
-toolbar; the Signals panel shows the top ports and component outputs. Double-click a problem
-to go to its source line. The toolchain can also be set under File → Settings.
+Build with F7, Run (F5), Pause (F6), Step (F10) and Reset (Shift+F5). Simulation → Run After
+Building starts every new build at once. Step advances by clock edges (half cycles, so that
+logic on both edges can be followed), by whole cycles, which end after a rising edge, or by
+time; with several clocks it is the first one of the board.
+
+The step size and the speed are in the toolbar. The speed is "real time" (the default),
+"maximum", a number of clock cycles per second to watch a design work, or simulated time per
+second. The maximum is capped at 100 times real time, which only a design with a very slow
+clock reaches.
+
+The Signals panel shows the top ports and component outputs. Double-click a problem to go to
+its source line. The toolchain can also be set under File → Settings.
 
 New projects and adding or removing files rewrite the project file, which drops its comments.
 
@@ -62,6 +118,16 @@ New projects and adding or removing files rewrite the project file, which drops 
 
 The Board tab is the testbench: the top module and the components around it.
 
+- "Auto-connect" gives every unwired port of the design a suitable component: a clock
+  (1 kHz, or 25 MHz with video), a button for a reset, switches, DIP switches or a slider for
+  inputs, LEDs for outputs, and by their names a VGA monitor, a seven segment display or a
+  UART terminal.
+- While running, wires carrying 1 glow and flow, and buses show their value. Hover a wire to
+  read it.
+- Keys press buttons and flip switches: the one in the `key` parameter, otherwise 1 to 9 and 0
+  in the order of the project, shown on the block. Space runs and pauses. Click the board
+  first.
+- Drag the empty board to pan, use the wheel to zoom.
 - Drag a component from the list onto the board, or double-click it. Drag from pin to pin to
   wire it; when the widths differ you are asked which bits to use. Select a wire or a
   component and press Delete to remove it.
@@ -77,8 +143,11 @@ place and wire components.
 |---|---|---|
 | Clock (`clock`) | `out` | `freq_hz`, `duty`, `phase` |
 | Power-on reset (`reset`) | `out` | `duration`, `active_low` |
-| Push button (`button`) | `out` | `active_low`, `bounce` |
-| Switch (`switch`) | `out` | `on`, `active_low`, `bounce` |
+| Push button (`button`) | `out` | `active_low`, `bounce`, `key` |
+| Switch (`switch`) | `out` | `on`, `active_low`, `bounce`, `key` |
+| DIP switches (`dip`) | `out[count]` | `count`, `value`, `active_low` |
+| Slider (`slider`) | `out[width]` | `width`, `value` |
+| LED matrix (`led_matrix`) | `row[rows]`, `col[cols]` | `rows`, `cols`, `color`, `row_active_low`, `col_active_low`, `persistence` |
 | LEDs (`led_bar`) | `in[count]` | `count`, `color`, `active_low` |
 | 7-segment (`seven_segment`) | `seg[8]`, `sel[digits]`, or `value[4·digits]` in hex mode | `digits`, `mode` (`segments`, `hex`), `active_low`, `persistence` |
 | ROM (`rom`) | none when filling a memory, else `addr`, `data[width]` | `file`, `memory`, `width`, `depth` |
@@ -99,6 +168,11 @@ complete frame.
 LED brightness is the share of time lit over what looks like one moment at the current speed;
 paused or stepping, LEDs show the present level. Components are plugins in `build/components/`
 (`AHS_COMPONENT_DIR` overrides it).
+
+### Themes
+
+View → Theme: Midnight (dark blue, the default), Graphite, Circuit board, Neon and Light. The
+choice is remembered.
 
 ### Schematic
 
@@ -141,20 +215,6 @@ the project is opened. A palette can only be given in the project file.
 The Terminal panel (bottom, beside the log) shows what UART components receive from the
 design and sends text to it.
 
-## Examples
-
-Open one with `build/gui/ahs-gui examples/<name>/<name>.ahs.json`, press F7, then F5.
-
-| Example | Shows |
-|---|---|
-| `uart_echo` | a UART that greets and echoes: type in the Terminal panel |
-| `vga_pattern` | a 640×480 test picture on a VGA monitor on the board |
-| `framebuffer` | a picture drawn into video memory: see the Memory tab |
-| `rom_leds` | LEDs following a pattern that a ROM component loads into the design |
-
-A VGA frame is 420,000 clock cycles, so the picture refreshes a few times per second on a
-typical machine; set the speed to maximum.
-
 ## Running a simulation
 
 ```sh
@@ -173,3 +233,8 @@ line.
 
 The project file is described in [docs/project-file.md](docs/project-file.md). `ahs-run`
 runs the board's components too; buttons and switches stay as the project sets them.
+
+## License
+
+[MIT](LICENSE). Compiled designs include the CXXRTL runtime of Yosys (ISC license); the
+application uses Qt and KSyntaxHighlighting under their own licenses.

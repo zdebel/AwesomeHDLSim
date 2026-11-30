@@ -1,5 +1,6 @@
 #include <algorithm>
 
+#include "../common/look.h"
 #include "awesomehdlsim/component_view.h"
 
 namespace {
@@ -8,31 +9,41 @@ class SevenSegmentView final : public ahs::ComponentView {
  public:
   explicit SevenSegmentView(const ahs::ParamValues& p)
       : digits_(static_cast<int>(p.integer("digits"))) {}
-  QSizeF size() const override { return {12.0 + kWidth * digits_, 76}; }
+  QSizeF size() const override { return {16.0 + kWidth * digits_, 100}; }
   void paint(QPainter& painter, const QPalette&, const ahs::ComponentState& state) override {
-    painter.fillRect(QRectF(QPointF(2, 2), size() - QSizeF(4, 4)), QColor(22, 18, 18));
+    ahs::look::socket(painter, QRectF(QPointF(2, 4), size() - QSizeF(4, 8)), 8,
+                      QColor(18, 10, 12));
+    painter.save();
     painter.setPen(Qt::NoPen);
-    // a, b, c, d, e, f, g within a digit of 24 x 48.
-    static const QRectF segments[7] = {{4, 0, 18, 5},  {20, 3, 5, 21}, {20, 26, 5, 21},
-                                       {4, 45, 18, 5}, {1, 26, 5, 21}, {1, 3, 5, 21},
-                                       {4, 22.5, 18, 5}};
+    // a, b, c, d, e, f, g within a digit of 34 x 68.
+    static const QRectF segments[7] = {{6, 0, 24, 7},   {28, 4, 7, 28}, {28, 36, 7, 28},
+                                       {6, 61, 24, 7},  {1, 36, 7, 28}, {1, 4, 7, 28},
+                                       {6, 30.5, 24, 7}};
     for (int digit = 0; digit < digits_; ++digit) {
-      const QPointF origin(10 + kWidth * digit, 13);
+      const QPointF origin(13 + kWidth * digit, 16);
+      painter.save();
+      // Slanted, as such displays are.
+      painter.translate(origin + QPointF(4, 0));
+      painter.shear(-0.07, 0);
       for (int s = 0; s < 8; ++s) {
         const auto index = static_cast<std::size_t>(digit * 8 + s);
         const double b = index < state.size() ? std::clamp(state[index], 0.0, 1.0) : 0.0;
-        painter.setBrush(QColor(static_cast<int>(52 + 203 * b), static_cast<int>(28 + 30 * b),
-                                static_cast<int>(28 + 12 * b)));
+        const QPointF dot(41, 65);
+        const QPointF center = s < 7 ? segments[s].center() : dot;
+        ahs::look::glow(painter, center, 18, QColor(255, 50, 40), b * 0.55);
+        painter.setBrush(ahs::look::mixed(QColor(52, 22, 24), QColor(255, 72, 52), b));
         if (s < 7)
-          painter.drawRoundedRect(segments[s].translated(origin), 2, 2);
+          painter.drawRoundedRect(segments[s], 3.5, 3.5);
         else
-          painter.drawEllipse(origin + QPointF(29, 48), 3, 3);
+          painter.drawEllipse(dot, 3.5, 3.5);
       }
+      painter.restore();
     }
+    painter.restore();
   }
 
  private:
-  static constexpr int kWidth = 36;
+  static constexpr int kWidth = 50;
   const int digits_;
 };
 
