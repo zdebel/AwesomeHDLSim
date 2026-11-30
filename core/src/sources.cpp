@@ -23,10 +23,24 @@ struct Clock {
   }
 };
 
+Clock make_clock(SourceId output, const ClockParams& params) {
+  const long double period = static_cast<long double>(kSecond) / params.freq_hz;
+  const long double high = period * params.duty;
+  return {output, params.phase, period, period - high};
+}
+
+constexpr Time kForever = std::numeric_limits<Time>::max();
+
+Time edge_time(const Clock& clock, std::uint64_t n) {
+  const long double when = clock.edge(n);
+  if (when >= static_cast<long double>(kForever)) return kForever;
+  return static_cast<Time>(std::llroundl(when));
+}
+
 void schedule_edge(Simulator& simulator, std::shared_ptr<const Clock> clock, std::uint64_t n) {
-  const long double when = clock->edge(n);
-  if (when >= static_cast<long double>(std::numeric_limits<Time>::max())) return;
-  simulator.schedule(static_cast<Time>(std::llroundl(when)), EventKind::Clock,
+  const Time when = edge_time(*clock, n);
+  if (when == kForever) return;
+  simulator.schedule(when, EventKind::Clock,
                      [&simulator, clock, n] {
                        simulator.drive(clock->output, Value(1, n % 2 == 0));
                        schedule_edge(simulator, clock, n + 1);
@@ -46,9 +60,22 @@ void start_clock(Simulator& simulator, SourceId output, const ClockParams& param
   // Both halves must span at least one time unit.
   if (high < 1 || period - high < 1) throw Error("clock is faster than the time resolution");
   simulator.drive(output, Value(1, 0));
-  schedule_edge(simulator,
-                std::make_shared<const Clock>(Clock{output, params.phase, period, period - high}),
-                0);
+  schedule_edge(simulator, std::make_shared<const Clock>(make_clock(output, params)), 0);
+}
+
+Time clock_edge_time(const ClockParams& params, std::uint64_t index) {
+  return edge_time(make_clock(0, params), index);
+}
+
+std::uint64_t clock_edges(const ClockParams& params, Time time) {
+  const Clock clock = make_clock(0, params);
+  const long double periods = std::floor((static_cast<long double>(time) - clock.edge(0)) /
+                                         clock.period);
+  std::uint64_t n = periods > 0 ? 2 * static_cast<std::uint64_t>(periods) : 0;
+  // The estimate and the rounding of edge times can both be slightly off.
+  while (n > 0 && edge_time(clock, n - 1) > time) --n;
+  while (edge_time(clock, n) <= time && edge_time(clock, n) != kForever) ++n;
+  return n;
 }
 
 void start_reset(Simulator& simulator, SourceId output, const ResetParams& params) {

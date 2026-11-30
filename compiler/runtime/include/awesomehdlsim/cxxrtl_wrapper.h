@@ -9,11 +9,14 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <iterator>
 #include <new>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "awesomehdlsim/ahs_module.h"
 
@@ -38,10 +41,51 @@ struct Port {
   uint32_t* (*data)(Top&);
 };
 
+// Collects what the design prints during one eval(). CXXRTL's default would
+// abort the process on a failed assertion.
+struct Performer : cxxrtl::performer {
+  std::vector<std::pair<int, std::string>> pending;
+  ahs_message_cb handler = nullptr;
+  void* user = nullptr;
+
+  void on_print(const cxxrtl::lazy_fmt& text, const cxxrtl::metadata_map&) override {
+    pending.emplace_back(AHS_MSG_PRINT, text());
+  }
+  void on_check(cxxrtl::flavor type, bool condition, const cxxrtl::lazy_fmt& text,
+                const cxxrtl::metadata_map&) override {
+    if (!condition &&
+        (type == cxxrtl::flavor::ASSERT || type == cxxrtl::flavor::ASSUME))
+      pending.emplace_back(AHS_MSG_ASSERTION, text());
+  }
+  void deliver() {
+    for (const auto& [kind, text] : pending) {
+      if (handler)
+        handler(kind, text.c_str(), user);
+      else
+        std::fprintf(stderr, "%s%s", kind == AHS_MSG_ASSERTION ? "assertion failed: " : "",
+                     text.c_str());
+    }
+    pending.clear();
+  }
+};
+
 template <class Top>
 class Instance {
  public:
   Top top;
+  Performer performer;
+
+  // eval() runs again whenever an input changes before commit(); only what the
+  // last run printed counts, because it saw the settled values.
+  bool eval() {
+    performer.pending.clear();
+    return top.eval(&performer);
+  }
+  bool commit() {
+    const bool changed = top.commit();
+    performer.deliver();
+    return changed;
+  }
 
   cxxrtl::debug_items& debug() {
     if (!items_) {
@@ -64,6 +108,7 @@ class Instance {
   void reset() {
     items_.reset();
     outlines_.clear();
+    performer.pending.clear();
     top.~Top();
     new (&top) Top;
   }
@@ -80,8 +125,12 @@ struct Module {
 
   static void* create(const char* /*inst_path*/) { return new Self; }
   static void destroy(void* p) { delete static_cast<Self*>(p); }
-  static int eval(void* p) { return self(p).top.eval() ? 0 : 1; }
-  static int commit(void* p) { return self(p).top.commit() ? 1 : 0; }
+  static int eval(void* p) { return self(p).eval() ? 0 : 1; }
+  static int commit(void* p) { return self(p).commit() ? 1 : 0; }
+  static void set_message_handler(void* p, ahs_message_cb cb, void* user) {
+    self(p).performer.handler = cb;
+    self(p).performer.user = user;
+  }
   static uint32_t* port_ptr(void* p, uint32_t i) {
     return i < std::size(Ports) ? Ports[i].data(self(p).top) : nullptr;
   }
@@ -116,7 +165,7 @@ struct Module {
         AHS_ABI_VERSION, name,   params,    static_cast<uint32_t>(std::size(Ports)),
         descriptions,    create, destroy,   eval,
         commit,          port_ptr, enum_debug, reset,
-        refresh_debug};
+        refresh_debug,   set_message_handler};
     return &table;
   }
 };

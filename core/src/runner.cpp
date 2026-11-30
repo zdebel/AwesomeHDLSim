@@ -1,0 +1,302 @@
+#include "awesomehdlsim/runner.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+#include "awesomehdlsim/error.h"
+#include "awesomehdlsim/project.h"
+
+namespace ahs {
+
+namespace {
+
+using namespace std::chrono_literals;
+
+// How long the thread simulates before looking at commands again, how often it
+// publishes while running, and over which interval it measures speed.
+constexpr auto kSlice = 5ms;
+constexpr auto kPublishInterval = 15ms;
+constexpr auto kRateInterval = 500ms;
+// Time steps between looks at the wall clock.
+constexpr int kBatch = 64;
+
+constexpr Time kForever = std::numeric_limits<Time>::max();
+
+Time add_saturated(Time a, Time b) { return b > kForever - a ? kForever : a + b; }
+
+std::uint64_t add_saturated(std::uint64_t a, std::uint64_t b) {
+  constexpr std::uint64_t kMost = std::numeric_limits<std::uint64_t>::max();
+  return b > kMost - a ? kMost : a + b;
+}
+
+}  // namespace
+
+SessionFactory project_session(const std::filesystem::path& manifest,
+                               const std::filesystem::path& project_file) {
+  // Read once: a reset restarts the same design even if the files have changed.
+  auto project = std::make_shared<const Project>(load_project(project_file));
+  auto design = std::make_shared<const Design>(load_design(manifest));
+  if (design->top != project->top)
+    throw Error("the project's top module is " + project->top + " but the design was built for " +
+                design->top);
+  auto libraries = std::make_shared<LibraryCache>();
+  // Keeps the libraries loaded between sessions, even if a rebuild removes them.
+  auto loaded = std::make_shared<std::vector<std::shared_ptr<ModuleLibrary>>>();
+  for (const auto& entry : design->modules)
+    loaded->push_back(libraries->load(entry.second.library));
+
+  return [project, design, libraries, loaded](Simulator& simulator) {
+    const InstanceId root = elaborate(simulator, *design, *libraries);
+    build_board(simulator, *project, root);
+    SessionInfo info;
+    for (const BoardComponent& c : project->components) {
+      info.watch.push_back(c.id + ".out");
+      if (!info.clock)
+        if (const auto* clock = std::get_if<ClockParams>(&c.params)) info.clock = *clock;
+    }
+    for (const Signal& s : simulator.signals())
+      if (s.is_port && s.instance == root) info.watch.push_back(s.path);
+    return info;
+  };
+}
+
+SimulationRunner::SimulationRunner(SessionFactory factory) : factory_(std::move(factory)) {
+  session_ = make_session();
+  for (const Signal& s : session_.watched) signals_.push_back({s.path, s.width});
+  has_clock_ = session_.info.clock.has_value();
+  publish();
+  thread_ = std::jthread([this](std::stop_token stop) { thread_main(stop); });
+}
+
+SimulationRunner::~SimulationRunner() {
+  thread_.request_stop();
+  wake_.release();
+}
+
+SimulationRunner::Session SimulationRunner::make_session() {
+  Session session;
+  session.simulator = std::make_unique<Simulator>();
+  session.simulator->on_message([this](const Message& message) {
+    const std::lock_guard lock(message_mutex_);
+    if (messages_.list.size() < kMessageLimit)
+      messages_.list.push_back(message);
+    else
+      ++messages_.dropped;
+  });
+  session.info = factory_(*session.simulator);
+  const std::vector<Signal> all = session.simulator->signals();
+  for (const std::string& path : session.info.watch) {
+    const auto it = std::find_if(all.begin(), all.end(),
+                                 [&](const Signal& s) { return s.path == path; });
+    if (it == all.end()) throw Error("no signal " + path);
+    session.watched.push_back(*it);
+  }
+  // Settle the initial state, including events due at time 0.
+  session.simulator->run_until(0);
+  return session;
+}
+
+SimulationRunner::Messages SimulationRunner::take_messages() {
+  const std::lock_guard lock(message_mutex_);
+  return std::exchange(messages_, {});
+}
+
+bool SimulationRunner::send(Command command) {
+  if (!commands_.push(std::move(command))) return false;
+  ++sent_;
+  wake_.release();
+  return true;
+}
+
+bool SimulationRunner::run() { return send(Run{}); }
+bool SimulationRunner::pause() { return send(Pause{}); }
+bool SimulationRunner::step_cycles(std::uint64_t count) { return send(StepCycles{count}); }
+bool SimulationRunner::step_edges(std::uint64_t count) { return send(StepEdges{count}); }
+bool SimulationRunner::step_time(Time duration) { return send(StepTime{duration}); }
+bool SimulationRunner::reset() { return send(Reset{}); }
+bool SimulationRunner::set_speed(double ratio) { return send(SetSpeed{ratio}); }
+
+void SimulationRunner::rebase_pacing() {
+  pace_wall_ = rate_wall_ = Clock::now();
+  pace_time_ = rate_time_ = session_.simulator->now();
+  rate_cycles_ = cycles_at(rate_time_);
+}
+
+// A cycle begins with its rising edge.
+std::uint64_t SimulationRunner::cycles_at(Time time) const {
+  return session_.info.clock ? (clock_edges(*session_.info.clock, time) + 1) / 2 : 0;
+}
+
+void SimulationRunner::fail(const std::string& message) {
+  state_ = RunState::Failed;
+  message_ = message;
+  target_.reset();
+}
+
+void SimulationRunner::apply(const Command& command) {
+  if (std::holds_alternative<Reset>(command)) {
+    state_ = RunState::Paused;
+    message_.clear();
+    target_.reset();
+    cycles_per_second_ = time_per_second_ = 0;
+    try {
+      session_ = make_session();
+    } catch (const std::exception& e) {
+      fail(e.what());
+    }
+    return;
+  }
+  if (const auto* speed = std::get_if<SetSpeed>(&command)) {
+    speed_ = std::isfinite(speed->ratio) && speed->ratio > 0 ? speed->ratio : 0;
+    if (state_ == RunState::Running) rebase_pacing();
+    return;
+  }
+  // A failed simulation is in an undefined state until it is reset.
+  if (state_ == RunState::Failed) return;
+
+  if (std::holds_alternative<Pause>(command)) {
+    state_ = RunState::Paused;
+    target_.reset();
+    return;
+  }
+  const Time now = session_.simulator->now();
+  if (std::holds_alternative<Run>(command)) {
+    target_.reset();
+  } else if (const auto* time = std::get_if<StepTime>(&command)) {
+    if (time->duration <= 0) return;
+    target_ = add_saturated(now, time->duration);
+  } else {
+    const auto* by_edges = std::get_if<StepEdges>(&command);
+    const std::uint64_t count =
+        by_edges ? by_edges->count : std::get<StepCycles>(command).count;
+    if (count == 0) return;
+    if (!session_.info.clock) {
+      message_ = "there is no clock to step by";
+      return;
+    }
+    const ClockParams& clock = *session_.info.clock;
+    // Index of the last edge to be reached.
+    std::uint64_t last = 0;
+    if (by_edges) {
+      last = add_saturated(clock_edges(clock, now), count - 1);
+    } else {
+      // Rising edges have even indices.
+      const std::uint64_t cycle = add_saturated(cycles_at(now), count - 1);
+      last = add_saturated(cycle, cycle);
+    }
+    target_ = clock_edge_time(clock, last);
+  }
+  message_.clear();
+  state_ = RunState::Running;
+  rebase_pacing();
+}
+
+// Simulates for at most one slice of wall clock time.
+void SimulationRunner::advance() {
+  Simulator& sim = *session_.simulator;
+  const auto start = Clock::now();
+  // How far pacing allows the simulation to be by now.
+  Time allowed = kForever;
+  if (!target_ && speed_ > 0) {
+    const double elapsed = std::chrono::duration<double>(start - pace_wall_).count();
+    const double ahead = elapsed * speed_ * static_cast<double>(kSecond);
+    allowed = ahead >= static_cast<double>(kForever - pace_time_)
+                  ? kForever
+                  : pace_time_ + static_cast<Time>(ahead);
+  }
+  const Time limit = target_ ? *target_ : allowed;
+
+  while (true) {
+    for (int i = 0; i < kBatch; ++i) {
+      const std::optional<Time> next = sim.next_event();
+      if (!next || *next > limit) {
+        if (target_) {
+          sim.run_until(*target_);
+          target_.reset();
+          state_ = RunState::Paused;
+        } else if (speed_ > 0) {
+          // Caught up with the wall clock: wait for it, or for a command. A
+          // permit taken here is not missed: the thread keeps running and looks
+          // at the queue next.
+          sim.run_until(std::max(limit, sim.now()));
+          static_cast<void>(wake_.try_acquire_for(kSlice));
+        } else if (!next) {
+          state_ = RunState::Paused;
+          message_ = "nothing is left to simulate: no clock or other event is pending";
+        } else {
+          // Time itself is exhausted.
+          state_ = RunState::Paused;
+          message_ = "the end of the simulation time range has been reached";
+        }
+        return;
+      }
+      sim.run_until(*next);
+    }
+    if (Clock::now() - start >= kSlice) break;
+  }
+  // Too slow for the requested speed: do not try to catch up in a burst later.
+  if (!target_ && speed_ > 0) {
+    pace_wall_ = Clock::now();
+    pace_time_ = sim.now();
+  }
+}
+
+void SimulationRunner::publish() {
+  Snapshot& s = snapshots_.back();
+  Simulator& sim = *session_.simulator;
+  s.state = state_;
+  s.time = sim.now();
+  s.edges = session_.info.clock ? clock_edges(*session_.info.clock, s.time) : 0;
+  s.cycles = cycles_at(s.time);
+  s.cycles_per_second = cycles_per_second_;
+  s.time_per_second = time_per_second_;
+  s.values.clear();
+  // After a failure signals may be inconsistent, but they are still readable.
+  for (const Signal& signal : session_.watched) s.values.push_back(sim.read(signal));
+  s.message = message_;
+  s.commands = commands_done_;
+  snapshots_.publish();
+}
+
+void SimulationRunner::thread_main(std::stop_token stop) {
+  auto published = Clock::now();
+  while (!stop.stop_requested()) {
+    bool changed = false;
+    while (std::optional<Command> command = commands_.pop()) {
+      apply(*command);
+      ++commands_done_;
+      changed = true;
+    }
+    const bool was_running = state_ == RunState::Running;
+    if (was_running) {
+      try {
+        advance();
+      } catch (const std::exception& e) {
+        fail(e.what());
+      }
+    }
+    const auto now = Clock::now();
+    if (state_ == RunState::Running && now - rate_wall_ >= kRateInterval) {
+      const double seconds = std::chrono::duration<double>(now - rate_wall_).count();
+      const Time time = session_.simulator->now();
+      const std::uint64_t cycles = cycles_at(time);
+      cycles_per_second_ = static_cast<double>(cycles - rate_cycles_) / seconds;
+      time_per_second_ =
+          static_cast<double>(time - rate_time_) / static_cast<double>(kSecond) / seconds;
+      rate_wall_ = now;
+      rate_time_ = time;
+      rate_cycles_ = cycles;
+    }
+    const bool stopped = was_running && state_ != RunState::Running;
+    if (changed || stopped || (was_running && now - published >= kPublishInterval)) {
+      publish();
+      published = now;
+    }
+    // Every command released the semaphore once. Permits left over from commands
+    // handled while running only cause extra turns of this loop.
+    if (state_ != RunState::Running) wake_.acquire();
+  }
+}
+
+}  // namespace ahs

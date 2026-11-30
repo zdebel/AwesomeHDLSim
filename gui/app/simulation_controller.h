@@ -1,0 +1,50 @@
+// The GUI side of the simulation thread: sends commands and polls snapshots at
+// the display rate.
+#pragma once
+#include <QObject>
+#include <QTimer>
+#include <memory>
+
+#include "awesomehdlsim/runner.h"
+
+namespace ahs::gui {
+
+class SimulationController : public QObject {
+  Q_OBJECT
+ public:
+  explicit SimulationController(QObject* parent = nullptr);
+
+  // Replaces the current simulation. Throws Error, leaving none loaded.
+  void load(SessionFactory factory);
+  void unload();
+  bool loaded() const { return runner_ != nullptr; }
+  // Only while loaded.
+  const SimulationRunner& runner() const { return *runner_; }
+  // The last snapshot passed to updated(); a default one while unloaded.
+  const Snapshot& state() const { return state_; }
+
+  void run();
+  void pause();
+  void step_cycles(std::uint64_t count);
+  void step_edges(std::uint64_t count);
+  void step_time(Time duration);
+  void reset();
+  // Kept across load().
+  void set_speed(double ratio);
+
+ Q_SIGNALS:
+  void loaded_changed();
+  void updated();
+  void design_message(const ahs::Message& message);
+  void messages_dropped(quint64 count);
+
+ private:
+  void poll();
+
+  std::unique_ptr<SimulationRunner> runner_;
+  Snapshot state_;
+  double speed_ = 0;
+  QTimer timer_;
+};
+
+}  // namespace ahs::gui

@@ -1,0 +1,9 @@
+{
+  "name": "ddr",
+  "top": "ddr_top",
+  "sources": [
+    {
+      "path": "../../hdl/ddr_top.sv"
+    }
+  ]
+}

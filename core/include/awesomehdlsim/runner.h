@@ -1,0 +1,166 @@
+// A simulation running in a thread of its own. One other thread (the GUI) sends
+// it commands and reads snapshots of its state; neither ever blocks the other.
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <semaphore>
+#include <string>
+#include <thread>
+#include <variant>
+#include <vector>
+
+#include "awesomehdlsim/design.h"
+#include "awesomehdlsim/simulator.h"
+#include "awesomehdlsim/sources.h"
+#include "awesomehdlsim/spsc_queue.h"
+#include "awesomehdlsim/triple_buffer.h"
+
+namespace ahs {
+
+// What a session factory tells the runner about the simulator it has set up.
+struct SessionInfo {
+  // The reference clock: cycles are counted and steps are made by it.
+  std::optional<ClockParams> clock;
+  // Paths of the signals whose values every snapshot carries.
+  std::vector<std::string> watch;
+};
+
+// Sets up a design in an empty simulator. Called for the first run and for every
+// reset, and must produce the same signals each time. May throw Error.
+using SessionFactory = std::function<SessionInfo(Simulator&)>;
+
+// The factory for a built project: elaborates the manifest, builds the board and
+// watches the top module's ports and the component outputs.
+SessionFactory project_session(const std::filesystem::path& manifest,
+                               const std::filesystem::path& project_file);
+
+struct WatchedSignal {
+  std::string path;
+  std::uint32_t width = 0;
+};
+
+enum class RunState { Paused, Running, Failed };
+
+struct Snapshot {
+  RunState state = RunState::Paused;
+  Time time = 0;
+  std::uint64_t cycles = 0;       // rising edges of the reference clock so far
+  std::uint64_t edges = 0;        // its edges of both directions; odd while it is high
+  double cycles_per_second = 0;   // of wall clock time, while running
+  double time_per_second = 0;     // simulated seconds per wall clock second
+  std::vector<Value> values;      // in the order of SimulationRunner::signals()
+  std::string message;            // why the state is Failed, or why it paused
+  std::uint64_t commands = 0;     // commands processed so far
+};
+
+class SimulationRunner {
+ public:
+  // Builds the first session in the calling thread (throws Error), then starts
+  // the simulation thread, paused at time 0.
+  explicit SimulationRunner(SessionFactory factory);
+  ~SimulationRunner();
+  SimulationRunner(const SimulationRunner&) = delete;
+  SimulationRunner& operator=(const SimulationRunner&) = delete;
+
+  // Constant after construction.
+  const std::vector<WatchedSignal>& signals() const { return signals_; }
+  bool has_clock() const { return has_clock_; }
+
+  // Commands, all from one thread. They return false if the command queue is
+  // full. They take effect between time steps.
+  bool run();
+  bool pause();
+  bool step_cycles(std::uint64_t count);  // until `count` more rising edges
+  // Until `count` more edges, rising or falling: half a cycle each. This is how
+  // logic on both edges (DDR) is followed.
+  bool step_edges(std::uint64_t count);
+  bool step_time(Time duration);
+  bool reset();
+  // Simulated seconds per wall clock second; 0 runs as fast as possible.
+  bool set_speed(double ratio);
+  // Commands accepted so far; compare with Snapshot::commands.
+  std::uint64_t commands_sent() const { return sent_; }
+
+  // The messages of the design since the last call, oldest first, and how many
+  // had to be dropped because nobody collected them in time.
+  struct Messages {
+    std::vector<Message> list;
+    std::uint64_t dropped = 0;
+  };
+  static constexpr std::size_t kMessageLimit = 1000;
+  Messages take_messages();
+
+  // The latest state. Same thread as the commands; the reference stays valid
+  // until the next call.
+  const Snapshot& snapshot() { return snapshots_.front(); }
+
+ private:
+  struct Run {};
+  struct Pause {};
+  struct StepCycles {
+    std::uint64_t count;
+  };
+  struct StepEdges {
+    std::uint64_t count;
+  };
+  struct StepTime {
+    Time duration;
+  };
+  struct Reset {};
+  struct SetSpeed {
+    double ratio;
+  };
+  using Command = std::variant<Run, Pause, StepCycles, StepEdges, StepTime, Reset, SetSpeed>;
+  using Clock = std::chrono::steady_clock;
+
+  struct Session {
+    std::unique_ptr<Simulator> simulator;
+    SessionInfo info;
+    std::vector<Signal> watched;
+  };
+
+  Session make_session();
+  bool send(Command command);
+  void thread_main(std::stop_token stop);
+  void apply(const Command& command);
+  void advance();
+  void rebase_pacing();
+  void fail(const std::string& message);
+  void publish();
+
+  SessionFactory factory_;
+  std::vector<WatchedSignal> signals_;
+  bool has_clock_ = false;
+
+  std::mutex message_mutex_;  // guards messages_
+  Messages messages_;
+
+  // Simulation thread only (after construction).
+  Session session_;
+  RunState state_ = RunState::Paused;
+  std::string message_;
+  std::optional<Time> target_;  // end of the current step
+  double speed_ = 0;
+  Clock::time_point pace_wall_;
+  Time pace_time_ = 0;
+  Clock::time_point rate_wall_;
+  Time rate_time_ = 0;
+  std::uint64_t rate_cycles_ = 0;
+  std::uint64_t cycles_at(Time time) const;
+  double cycles_per_second_ = 0, time_per_second_ = 0;
+  std::uint64_t commands_done_ = 0;
+
+  std::uint64_t sent_ = 0;  // command thread only
+  SpscQueue<Command, 256> commands_;
+  std::counting_semaphore<> wake_{0};
+  TripleBuffer<Snapshot> snapshots_;
+  std::jthread thread_;  // last: joined before the members it uses go away
+};
+
+}  // namespace ahs

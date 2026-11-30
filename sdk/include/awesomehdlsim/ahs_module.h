@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-#define AHS_ABI_VERSION 2
+#define AHS_ABI_VERSION 3
 
 #if defined(_WIN32)
   #define AHS_EXPORT __declspec(dllexport)
@@ -45,6 +45,12 @@ typedef struct {
    until the instance is reset or destroyed. */
 typedef void (*ahs_debug_cb)(const ahs_debug_item* item, void* user);
 
+/* Output of the design: $display and friends, and failed assertions. */
+enum ahs_message_kind { AHS_MSG_PRINT = 0, AHS_MSG_ASSERTION = 1 };
+
+/* The text is only valid during the call. */
+typedef void (*ahs_message_cb)(int kind, const char* text, void* user);
+
 typedef struct {
   uint32_t abi_version;
   const char* module_name;
@@ -64,6 +70,10 @@ typedef struct {
   /* Some debug values are computed on demand. Call this after the instance has
      changed and before reading data obtained from enum_debug. */
   void      (*refresh_debug)(void* inst);
+  /* Where messages go; with a null callback they are written to stderr. They are
+     delivered by commit(), once, for the values of the last eval() before it. A
+     failed assertion is reported and does not stop the simulation. */
+  void      (*set_message_handler)(void* inst, ahs_message_cb cb, void* user);
 } ahs_module_vtable;
 
 /* The only exported symbol of every module library. */

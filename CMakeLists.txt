@@ -15,11 +15,13 @@ set(AHS_OSS_CAD_ROOT "$ENV{HOME}/tools/oss-cad-suite" CACHE PATH
 option(AHS_BUILD_SPIKE "Build the phase 1 proof of concept (needs OSS CAD Suite)" ON)
 option(AHS_BUILD_TESTS "Build the unit and end-to-end tests" ON)
 option(AHS_HDL_TESTS "Build the tests that compile HDL (needs OSS CAD Suite)" ON)
+option(AHS_BUILD_GUI "Build the Qt application (needs Qt 6 and KSyntaxHighlighting)" ON)
 
 if(NOT MSVC)
   set(AHS_WARNINGS -Wall -Wextra)
 endif()
 
+find_package(Threads REQUIRED)
 include(cmake/Dependencies.cmake)
 
 enable_testing()
@@ -28,6 +30,9 @@ add_subdirectory(sdk)
 add_subdirectory(core)
 add_subdirectory(compiler)
 add_subdirectory(cli)
+if(AHS_BUILD_GUI)
+  add_subdirectory(gui)
+endif()
 
 if(AHS_BUILD_TESTS)
   add_subdirectory(tests)

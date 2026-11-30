@@ -11,7 +11,7 @@ if(CMAKE_GENERATOR MATCHES "Ninja")
 endif()
 
 foreach(name blinky ram hier hier_flat comb comb_flat race race_flat pipe pipe_flat
-        deep deep_flat mixed mixed_flat glitch glitch_flat loop)
+        deep deep_flat mixed mixed_flat glitch glitch_flat ddr ddr_flat dual dual_flat loop)
   add_test(NAME e2e.build.${name}
     COMMAND ahs-run ${projects}/${name}.ahs.json --build --cache ${designs}/${name})
   set_tests_properties(e2e.build.${name} PROPERTIES

@@ -3,6 +3,7 @@ add_executable(ahs-unit-tests
   test_compiler.cpp
   test_design.cpp
   test_library.cpp
+  test_runner.cpp
   test_simulator.cpp)
 target_link_libraries(ahs-unit-tests PRIVATE ahs::core ahs::compiler Catch2::Catch2WithMain)
 target_include_directories(ahs-unit-tests PRIVATE ${PROJECT_SOURCE_DIR}/compiler/src)

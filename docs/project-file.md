@@ -46,6 +46,34 @@ JSON; `//` comments are allowed. Relative paths start at the project file's dire
 - Verilog cannot override VHDL generics. Give each set of generics its own `name` in
   `vhdl_units` and instantiate that name.
 
+## Both clock edges (DDR)
+
+All of these work:
+
+- separate `posedge` and `negedge` (`rising_edge` / `falling_edge`) processes, if needed
+  joined by a multiplexer on the clock;
+- one SystemVerilog process on both edges, `always @(edge clk)` or
+  `always @(posedge clk or negedge clk)`, with registers, memory writes, `$display` and
+  assertions, also with an asynchronous set or reset (`... or posedge rst`).
+
+Not possible: a single VHDL process on both edges. GHDL cannot synthesize it; use one
+process per edge.
+
+A file that writes `posedge x or negedge x` is compiled from a rewritten copy in the build
+cache. An `include` that leaves the file's directory (`"../x.svh"`) may then not be found:
+add its directory to `include_dirs` or write `@(edge x)`.
+
+The simulation has no delays. A register that samples logic using its own clock as data
+(such as a DDR output multiplexer) sees the clock already changed; event-driven simulators
+such as Icarus Verilog do the same, hardware does not.
+
+## Messages of the design
+
+`$display`, `$write` and failed assertions appear in the log of the application and in the
+output of `ahs-run`, with the simulation time and instance. A failed assertion does not stop
+the simulation. `$time` inside a message reads 0. The text of an assertion's `else $error(...)`
+branch does not appear, and the report does not say which assertion of the instance failed.
+
 ## Limits
 
 - Hierarchical references into another module (`u_sub.signal`) are rejected: modules are

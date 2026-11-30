@@ -16,7 +16,7 @@ void check_vtable(const ahs_module_vtable* vt, const std::string& origin) {
                 ", this engine needs " + std::to_string(AHS_ABI_VERSION));
   if (!vt->module_name || !vt->param_signature || (vt->n_ports && !vt->ports) || !vt->create ||
       !vt->destroy || !vt->eval || !vt->commit || !vt->port_ptr || !vt->enum_debug ||
-      !vt->reset || !vt->refresh_debug)
+      !vt->reset || !vt->refresh_debug || !vt->set_message_handler)
     throw Error(origin + ": incomplete module vtable");
   for (uint32_t i = 0; i < vt->n_ports; ++i)
     if (!vt->ports[i].name || vt->ports[i].width == 0)

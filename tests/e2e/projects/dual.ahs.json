@@ -1,0 +1,9 @@
+{
+  "name": "dual",
+  "top": "dual_top",
+  "sources": [
+    {
+      "path": "../../hdl/dual_top.sv"
+    }
+  ]
+}

@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <stop_token>
 #include <string>
@@ -43,6 +44,15 @@ std::vector<std::string> declared_entities(const std::string& vhdl);
 // Whether the identifier occurs in Verilog text outside comments and strings,
 // ignoring case (VHDL names are case insensitive).
 bool verilog_mentions(const std::string& verilog, const std::string& identifier);
+
+// Rewrites "posedge x or negedge x" in sensitivity lists to "edge x", which the
+// frontend understands, keeping every line and column in place. Empty if there is
+// nothing to rewrite.
+std::optional<std::string> join_both_edges(const std::string& verilog);
+
+// Whether the position (1-based) lies in an always block sensitive to both edges
+// of a signal, written "@(edge clk)".
+bool in_dual_edge_process(const std::string& verilog, int line, int column);
 
 // --- Processes ---------------------------------------------------------------
 
@@ -89,6 +99,10 @@ class ScriptPaths {
   ScriptPaths(std::filesystem::path project_dir, std::filesystem::path link_dir);
   std::string file(const std::filesystem::path& path);
   std::string directory(const std::filesystem::path& path);
+  // Makes real() map paths below `stand_in` to the same place below `original`.
+  void alias(const std::filesystem::path& stand_in, const std::filesystem::path& original) {
+    links_.emplace(stand_in, original);
+  }
   // Replaces a path through a link by the real one.
   std::filesystem::path real(const std::filesystem::path& path) const;
 
@@ -139,6 +153,32 @@ struct ModuleJob {
 };
 
 std::string module_script(const std::string& elaborated, const std::vector<ModuleJob>& jobs);
+
+// --- Logic on both clock edges (see dual_edge.cpp) ---------------------------
+
+// Clocked operations that are not registers: memory writes, $display and
+// assertions. In a process on both edges the frontend performs them on one edge
+// only, without saying so.
+struct ClockedEffect {
+  std::string module;
+  std::string cell;
+  std::string file;  // as the tool saw it
+  int line = 0;
+  int column = 0;
+};
+std::vector<ClockedEffect> clocked_effects(const std::string& netlist_json);
+
+struct DualEdgeResult {
+  std::size_t registers = 0;
+  std::size_t effects = 0;
+  std::string netlist;  // rewritten `write_json` output, empty if nothing changed
+};
+
+// Rewrites the registers read_slang builds for processes on both edges, and adds
+// the other edge to the `effects` that sit in such processes. Throws Error for a
+// form it does not recognise.
+DualEdgeResult lower_dual_edge(const std::string& netlist_json,
+                               const std::vector<ClockedEffect>& effects = {});
 
 // --- Code generation ---------------------------------------------------------
 

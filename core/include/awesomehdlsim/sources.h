@@ -17,6 +17,14 @@ struct ClockParams {
 // Edge times are computed from k, so rounding does not accumulate.
 void start_clock(Simulator& simulator, SourceId output, const ClockParams& params);
 
+// Edges are numbered from 0 and alternate: even ones rise, odd ones fall.
+// The parameters of both functions must be ones start_clock() accepts.
+
+// When edge `index` happens; saturates at the largest time.
+Time clock_edge_time(const ClockParams& params, std::uint64_t index);
+// Number of edges, of both directions, at or before `time`.
+std::uint64_t clock_edges(const ClockParams& params, Time time);
+
 struct ResetParams {
   Time duration = 0;
   bool active_low = false;

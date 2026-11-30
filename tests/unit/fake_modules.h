@@ -15,6 +15,8 @@ struct Module {
   struct Instance {
     uint32_t port[4] = {};
     typename Logic::State state{};
+    ahs_message_cb message = nullptr;
+    void* user = nullptr;
   };
   static Instance& self(void* p) { return *static_cast<Instance*>(p); }
   static const ahs_module_vtable* vtable() {
@@ -30,11 +32,19 @@ struct Module {
           Logic::eval(self(p).port, self(p).state);
           return 0;
         },
-        [](void* p) -> int { return Logic::commit(self(p).port, self(p).state); },
+        [](void* p) -> int {
+          if constexpr (requires { Logic::kMessage; })
+            if (self(p).message) self(p).message(Logic::kMessage, Logic::name, self(p).user);
+          return Logic::commit(self(p).port, self(p).state);
+        },
         [](void* p, uint32_t i) -> uint32_t* { return &self(p).port[i]; },
         [](void*, ahs_debug_cb, void*) {},
         [](void* p) { self(p) = Instance(); },
-        [](void*) {}};
+        [](void*) {},
+        [](void* p, ahs_message_cb cb, void* user) {
+          self(p).message = cb;
+          self(p).user = user;
+        }};
     return &table;
   }
 };
@@ -76,6 +86,14 @@ struct Register {
     p[3] = s.next;
     return changed;
   }
+};
+
+// Reports a failed assertion at every commit.
+struct Complainer : NoState {
+  static constexpr const char* name = "complainer";
+  static constexpr int kMessage = AHS_MSG_ASSERTION;
+  static constexpr ahs_port_desc ports[] = {{"a", 1, AHS_IN}};
+  static void eval(uint32_t*, State&) {}
 };
 
 // A register that inverts itself on every delta: never settles.

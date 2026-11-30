@@ -1,0 +1,501 @@
+#include "app/main_window.h"
+
+#include <QApplication>
+#include <QCloseEvent>
+#include <QDockWidget>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QMenuBar>
+#include <QSettings>
+#include <QStatusBar>
+#include <QStyle>
+#include <QToolBar>
+
+#include "app/qt_util.h"
+#include "app/settings.h"
+
+namespace ahs::gui {
+
+namespace {
+
+constexpr int kStatusMilliseconds = 8000;
+// Step units other than a duration.
+constexpr qlonglong kStepEdges = -1;
+constexpr qlonglong kStepCycles = 0;
+
+QString project_filter() { return MainWindow::tr("Projects (*.ahs.json);;All files (*)"); }
+QString source_filter() {
+  return MainWindow::tr("HDL sources (*.v *.sv *.vhd *.vhdl);;All files (*)");
+}
+
+QString format_rate(double per_second) {
+  if (per_second >= 1e6) return QStringLiteral("%1 M").arg(per_second / 1e6, 0, 'f', 2);
+  if (per_second >= 1e3) return QStringLiteral("%1 k").arg(per_second / 1e3, 0, 'f', 1);
+  return QStringLiteral("%1 ").arg(per_second, 0, 'f', 0);
+}
+
+}  // namespace
+
+QString format_simulation_time(Time time) {
+  static constexpr struct {
+    Time size;
+    const char* unit;
+  } units[] = {{kSecond, "s"},
+               {kMillisecond, "ms"},
+               {kMicrosecond, "µs"},
+               {kNanosecond, "ns"},
+               {kPicosecond, "ps"}};
+  for (const auto& u : units)
+    if (time >= u.size)
+      return QStringLiteral("%1 %2")
+          .arg(static_cast<double>(time) / static_cast<double>(u.size), 0, 'f', 3)
+          .arg(QString::fromUtf8(u.unit));
+  return QStringLiteral("%1 fs").arg(time);
+}
+
+MainWindow::MainWindow(QWidget* parent)
+    : QMainWindow(parent),
+      editors_(new EditorTabs),
+      builder_(new BuildController(this)),
+      simulation_(new SimulationController(this)) {
+  setCentralWidget(editors_);
+  resize(1280, 820);
+  create_docks();
+  create_actions();
+  create_status_bar();
+
+  connect(editors_, &EditorTabs::message, this, [this](const QString& t) { say(t); });
+  connect(editors_, &EditorTabs::currentChanged, this, [this] { update_actions(); });
+  connect(editors_, &EditorTabs::file_saved, this, [this](const QString& file) {
+    if (QFileInfo(file) == QFileInfo(project_)) refresh_project();
+  });
+  connect(project_panel_, &ProjectPanel::open_requested, this,
+          [this](const QString& file) { editors_->open_file(file); });
+  connect(project_panel_, &ProjectPanel::remove_requested, this,
+          [this](const QString& file) { remove_file(file); });
+  connect(project_panel_, &ProjectPanel::selected, properties_,
+          &PropertiesPanel::show_properties);
+  connect(problems_, &ProblemsPanel::location_requested, this,
+          [this](const QString& file, int line, int column) {
+            if (CodeEditor* e = editors_->open_file(file)) e->go_to(line, column);
+          });
+  connect(builder_, &BuildController::progress, this, [this](const QString& text) {
+    log_->appendPlainText(text);
+    statusBar()->showMessage(tr("Building: %1").arg(text));
+  });
+  connect(builder_, &BuildController::finished, this,
+          [this](const BuildOutcome& o) { build_finished(o); });
+  connect(simulation_, &SimulationController::loaded_changed, this, [this] {
+    signals_->set_signals(simulation_->loaded() ? simulation_->runner().signals()
+                                                : std::vector<WatchedSignal>());
+    update_actions();
+  });
+  connect(simulation_, &SimulationController::design_message, this,
+          [this](const Message& m) { show_message(m); });
+  connect(simulation_, &SimulationController::messages_dropped, this, [this](quint64 count) {
+    log_->appendPlainText(tr("... %1 more messages of the design were not shown").arg(count));
+  });
+  connect(simulation_, &SimulationController::updated, this, [this] {
+    signals_->set_values(simulation_->state().values);
+    update_status();
+    update_actions();
+  });
+
+  const QSettings settings;
+  restoreGeometry(settings.value("window/geometry").toByteArray());
+  restoreState(settings.value("window/state").toByteArray());
+  update_actions();
+  update_status();
+  setWindowTitle(QStringLiteral("AwesomeHDLSim"));
+}
+
+MainWindow::~MainWindow() {
+  // Child widgets emit while they are destroyed; this object is no longer a
+  // MainWindow by then.
+  for (QObject* child : findChildren<QObject*>()) child->disconnect(this);
+}
+
+void MainWindow::create_docks() {
+  auto dock = [this](const QString& title, const char* name, QWidget* widget,
+                     Qt::DockWidgetArea area) {
+    auto* d = new QDockWidget(title, this);
+    d->setObjectName(QString::fromLatin1(name));
+    d->setWidget(widget);
+    addDockWidget(area, d);
+    return d;
+  };
+  project_panel_ = new ProjectPanel;
+  properties_ = new PropertiesPanel;
+  signals_ = new SignalsPanel;
+  problems_ = new ProblemsPanel;
+  log_ = new QPlainTextEdit;
+  log_->setReadOnly(true);
+  log_->setMaximumBlockCount(10000);
+  log_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+
+  QDockWidget* project = dock(tr("Project"), "project", project_panel_, Qt::LeftDockWidgetArea);
+  QDockWidget* values = dock(tr("Signals"), "signals", signals_, Qt::RightDockWidgetArea);
+  dock(tr("Properties"), "properties", properties_, Qt::RightDockWidgetArea);
+  log_dock_ = dock(tr("Log"), "log", log_, Qt::BottomDockWidgetArea);
+  problems_dock_ = dock(tr("Problems"), "problems", problems_, Qt::BottomDockWidgetArea);
+  tabifyDockWidget(log_dock_, problems_dock_);
+  log_dock_->raise();
+  resizeDocks({project, values}, {240, 340}, Qt::Horizontal);
+  resizeDocks({log_dock_}, {200}, Qt::Vertical);
+}
+
+void MainWindow::create_actions() {
+  auto action = [this](const QString& text, const QKeySequence& key, auto slot,
+                       QStyle::StandardPixmap icon = QStyle::SP_CustomBase) {
+    auto* a = new QAction(text, this);
+    if (!key.isEmpty()) a->setShortcut(key);
+    if (icon != QStyle::SP_CustomBase) a->setIcon(style()->standardIcon(icon));
+    connect(a, &QAction::triggered, this, slot);
+    return a;
+  };
+  new_ = action(tr("&New Project…"), QKeySequence::New, [this] {
+    QString file =
+        QFileDialog::getSaveFileName(this, tr("New Project"), QString(), project_filter());
+    if (file.isEmpty()) return;
+    if (!file.endsWith(QLatin1String(".ahs.json"))) file += QStringLiteral(".ahs.json");
+    new_project(file);
+  });
+  open_ = action(
+      tr("&Open Project…"), QKeySequence::Open,
+      [this] {
+        const QString file =
+            QFileDialog::getOpenFileName(this, tr("Open Project"), QString(), project_filter());
+        if (!file.isEmpty()) open_project(file);
+      },
+      QStyle::SP_DialogOpenButton);
+  close_ = action(tr("&Close Project"), {}, [this] { close_project(); });
+  add_ = action(tr("&Add Files…"), {}, [this] {
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this, tr("Add Source Files"), QFileInfo(project_).path(), source_filter());
+    if (!files.isEmpty()) add_files(files);
+  });
+  save_ = action(
+      tr("&Save"), QKeySequence::Save, [this] { editors_->save_current(); },
+      QStyle::SP_DialogSaveButton);
+  save_all_ = action(tr("Save A&ll"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S),
+                     [this] { editors_->save_all(); });
+  settings_ = action(tr("Se&ttings…"), {}, [this] { show_settings_dialog(this); });
+  quit_ = action(tr("&Quit"), QKeySequence::Quit, [this] { close(); });
+
+  build_ = action(
+      tr("&Build"), QKeySequence(Qt::Key_F7), [this] { build(); }, QStyle::SP_BrowserReload);
+  cancel_ = action(tr("&Cancel Build"), {}, [this] { builder_->cancel(); },
+                   QStyle::SP_DialogCancelButton);
+  run_ = action(
+      tr("&Run"), QKeySequence(Qt::Key_F5), [this] { simulation_->run(); }, QStyle::SP_MediaPlay);
+  pause_ = action(
+      tr("&Pause"), QKeySequence(Qt::Key_F6), [this] { simulation_->pause(); },
+      QStyle::SP_MediaPause);
+  step_ = action(
+      tr("&Step"), QKeySequence(Qt::Key_F10), [this] { step(); }, QStyle::SP_MediaSkipForward);
+  reset_ = action(
+      tr("R&eset"), QKeySequence(Qt::SHIFT | Qt::Key_F5), [this] { simulation_->reset(); },
+      QStyle::SP_MediaSkipBackward);
+
+  QMenu* file = menuBar()->addMenu(tr("&File"));
+  file->addActions({new_, open_, close_});
+  file->addSeparator();
+  file->addActions({save_, save_all_});
+  file->addSeparator();
+  file->addActions({settings_, quit_});
+  QMenu* project = menuBar()->addMenu(tr("&Project"));
+  project->addActions({add_, build_, cancel_});
+  QMenu* simulate = menuBar()->addMenu(tr("&Simulation"));
+  simulate->addActions({run_, pause_, step_, reset_});
+  QMenu* view = menuBar()->addMenu(tr("&View"));
+  for (QDockWidget* d : findChildren<QDockWidget*>()) view->addAction(d->toggleViewAction());
+
+  QToolBar* bar = addToolBar(tr("Main"));
+  bar->setObjectName(QStringLiteral("main"));
+  bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  bar->addActions({open_, save_});
+  bar->addSeparator();
+  bar->addActions({build_, cancel_});
+  bar->addSeparator();
+  bar->addActions({run_, pause_, reset_});
+  bar->addSeparator();
+  bar->addAction(step_);
+  step_count_ = new QSpinBox;
+  step_count_->setRange(1, 1'000'000'000);
+  step_count_->setToolTip(tr("Step size"));
+  bar->addWidget(step_count_);
+  step_unit_ = new QComboBox;
+  step_unit_->setObjectName(QStringLiteral("stepUnit"));
+  step_unit_->addItem(tr("clock edges"), QVariant::fromValue(kStepEdges));
+  step_unit_->addItem(tr("cycles"), QVariant::fromValue(kStepCycles));
+  step_unit_->addItem(QStringLiteral("ns"), QVariant::fromValue<qlonglong>(kNanosecond));
+  step_unit_->addItem(QString::fromUtf8("µs"), QVariant::fromValue<qlonglong>(kMicrosecond));
+  step_unit_->addItem(QStringLiteral("ms"), QVariant::fromValue<qlonglong>(kMillisecond));
+  step_unit_->setToolTip(
+      tr("Clock edges: half a cycle each, rising and falling.\n"
+         "Cycles: stops after a rising edge."));
+  bar->addWidget(step_unit_);
+  bar->addSeparator();
+  bar->addWidget(new QLabel(tr(" Speed: ")));
+  speed_ = new QComboBox;
+  speed_->setToolTip(tr("Simulated time per second of real time while running"));
+  speed_->addItem(tr("maximum"), 0.0);
+  speed_->addItem(tr("real time"), 1.0);
+  speed_->addItem(QStringLiteral("1 ms/s"), 1e-3);
+  speed_->addItem(QString::fromUtf8("10 µs/s"), 1e-5);
+  speed_->addItem(QString::fromUtf8("1 µs/s"), 1e-6);
+  speed_->addItem(QStringLiteral("100 ns/s"), 1e-7);
+  speed_->addItem(QStringLiteral("20 ns/s"), 2e-8);
+  connect(speed_, &QComboBox::currentIndexChanged, this,
+          [this] { simulation_->set_speed(speed_->currentData().toDouble()); });
+  bar->addWidget(speed_);
+}
+
+void MainWindow::create_status_bar() {
+  state_label_ = new QLabel;
+  time_label_ = new QLabel;
+  rate_label_ = new QLabel;
+  time_label_->setMinimumWidth(210);
+  rate_label_->setMinimumWidth(150);
+  statusBar()->addPermanentWidget(state_label_);
+  statusBar()->addPermanentWidget(time_label_);
+  statusBar()->addPermanentWidget(rate_label_);
+}
+
+void MainWindow::say(const QString& text) {
+  log_->appendPlainText(text);
+  statusBar()->showMessage(text, kStatusMilliseconds);
+}
+
+void MainWindow::report(const QString& error) {
+  say(tr("Error: %1").arg(error));
+  Diagnostic d;
+  d.message = error.toStdString();
+  problems_->add(d);
+  problems_dock_->raise();
+}
+
+void MainWindow::show_message(const Message& m) {
+  QString text = qs(m.text);
+  while (text.endsWith(QLatin1Char('\n'))) text.chop(1);
+  const QString where =
+      QStringLiteral("[%1] %2").arg(format_simulation_time(m.time), qs(m.instance));
+  if (!m.assertion) {
+    log_->appendPlainText(where + ": " + text);
+    return;
+  }
+  const QString failed = tr("%1: assertion failed %2").arg(where, text).trimmed();
+  log_->appendPlainText(failed);
+  // A failing assertion tends to repeat on every cycle.
+  constexpr int kListed = 100;
+  if (assertions_listed_ >= kListed) return;
+  Diagnostic d;
+  d.message = failed.toStdString();
+  problems_->add(d);
+  if (assertions_listed_++ == 0) problems_dock_->raise();
+}
+
+bool MainWindow::open_project(const QString& file) {
+  const QString absolute = QFileInfo(file).absoluteFilePath();
+  ProjectOverview overview;
+  try {
+    overview = read_project_overview(to_path(absolute));
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+    return false;
+  }
+  if (!close_project()) return false;
+  project_ = absolute;
+  project_panel_->show_project(project_, overview);
+  setWindowTitle(QStringLiteral("%1 — AwesomeHDLSim").arg(QFileInfo(project_).fileName()));
+  say(tr("Opened %1").arg(project_));
+  update_actions();
+  return true;
+}
+
+bool MainWindow::new_project(const QString& file) {
+  try {
+    create_project(to_path(file));
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+    return false;
+  }
+  return open_project(file);
+}
+
+bool MainWindow::close_project() {
+  if (!editors_->close_all()) return false;
+  builder_->cancel();
+  simulation_->unload();
+  project_.clear();
+  project_panel_->clear_project();
+  properties_->show_properties({});
+  problems_->clear();
+  setWindowTitle(QStringLiteral("AwesomeHDLSim"));
+  update_actions();
+  return true;
+}
+
+void MainWindow::refresh_project() {
+  try {
+    project_panel_->show_project(project_, read_project_overview(to_path(project_)));
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+  }
+}
+
+void MainWindow::add_files(const QStringList& files) {
+  if (project_.isEmpty()) return;
+  // Editing the file on disk must not clash with unsaved changes in a tab.
+  if (CodeEditor* e = editors_->find(project_))
+    if (!editors_->close_tab(editors_->indexOf(e))) return;
+  std::vector<std::filesystem::path> paths;
+  for (const QString& f : files) paths.push_back(to_path(f));
+  try {
+    add_project_sources(to_path(project_), paths);
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+  }
+  refresh_project();
+}
+
+void MainWindow::remove_file(const QString& file) {
+  if (project_.isEmpty()) return;
+  if (CodeEditor* e = editors_->find(project_))
+    if (!editors_->close_tab(editors_->indexOf(e))) return;
+  try {
+    remove_project_source(to_path(project_), to_path(file));
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+  }
+  refresh_project();
+}
+
+void MainWindow::build() {
+  if (project_.isEmpty() || builder_->running()) return;
+  if (!editors_->save_all()) return;
+  // The running simulation belongs to the previous sources.
+  simulation_->unload();
+  project_panel_->show_design({});
+  problems_->clear();
+  assertions_listed_ = 0;
+  log_->clear();
+  log_dock_->raise();
+  say(tr("Building %1").arg(project_));
+  builder_->start(project_, toolchain_settings());
+  update_actions();
+}
+
+void MainWindow::build_finished(const BuildOutcome& outcome) {
+  update_actions();
+  // The project may have been closed or replaced while the build ran.
+  if (project_.isEmpty() || outcome.project_file != project_) return;
+  if (!outcome.error.isEmpty()) {
+    report(outcome.error);
+    return;
+  }
+  const BuildResult& r = outcome.result;
+  for (const Diagnostic& d : r.diagnostics) {
+    log_->appendPlainText(qs(d.to_string()));
+    problems_->add(d);
+  }
+  if (r.cancelled) {
+    say(tr("Build cancelled"));
+    return;
+  }
+  if (!r.success) {
+    say(tr("Build failed"));
+    problems_dock_->raise();
+    return;
+  }
+  say(r.up_to_date ? tr("Build up to date")
+                   : tr("Built in %1 s: %2 libraries compiled, %3 reused")
+                         .arg(outcome.seconds, 0, 'f', 1)
+                         .arg(r.compiled.size())
+                         .arg(r.reused));
+  try {
+    project_panel_->show_design(load_design(r.manifest));
+    simulation_->load(project_session(r.manifest, to_path(project_)));
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+  }
+  update_actions();
+  update_status();
+}
+
+void MainWindow::step() {
+  const Time unit = step_unit_->currentData().toLongLong();
+  const auto count = static_cast<std::uint64_t>(step_count_->value());
+  if (unit == kStepEdges)
+    simulation_->step_edges(count);
+  else if (unit == kStepCycles)
+    simulation_->step_cycles(count);
+  else
+    simulation_->step_time(unit * static_cast<Time>(count));
+}
+
+void MainWindow::update_actions() {
+  const bool open = !project_.isEmpty();
+  const bool building = builder_->running();
+  const bool loaded = simulation_->loaded();
+  const RunState state = simulation_->state().state;
+  close_->setEnabled(open);
+  add_->setEnabled(open && !building);
+  save_->setEnabled(editors_->current() != nullptr);
+  save_all_->setEnabled(editors_->count() > 0);
+  build_->setEnabled(open && !building);
+  cancel_->setEnabled(building);
+  run_->setEnabled(loaded && state == RunState::Paused);
+  pause_->setEnabled(loaded && state == RunState::Running);
+  step_->setEnabled(loaded && state == RunState::Paused);
+  reset_->setEnabled(loaded);
+}
+
+void MainWindow::update_status() {
+  static const char* const kShown = "shownMessage";
+  if (!simulation_->loaded()) {
+    state_label_->setProperty(kShown, QString());
+    state_label_->setText(tr("no simulation"));
+    time_label_->clear();
+    rate_label_->clear();
+    return;
+  }
+  const Snapshot& s = simulation_->state();
+  state_label_->setText(s.state == RunState::Running  ? tr("running")
+                        : s.state == RunState::Paused ? tr("paused")
+                                                      : tr("failed"));
+  QString time = tr("t = %1").arg(format_simulation_time(s.time));
+  if (simulation_->runner().has_clock()) {
+    time += tr(", cycle %1").arg(s.cycles);
+    // Which edge of the clock came last.
+    if (s.edges) time += QString::fromUtf8(s.edges % 2 ? " ↑" : " ↓");
+  }
+  time_label_->setText(time);
+  rate_label_->setText(s.state == RunState::Running && simulation_->runner().has_clock()
+                           ? tr("%1cycles/s").arg(format_rate(s.cycles_per_second))
+                           : QString());
+  // Say why a simulation stopped, once.
+  const QString message = qs(s.message);
+  if (message != state_label_->property(kShown).toString()) {
+    state_label_->setProperty(kShown, message);
+    if (message.isEmpty()) return;
+    if (s.state == RunState::Failed)
+      report(message);
+    else
+      say(message);
+  }
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+  QSettings settings;
+  settings.setValue("window/geometry", saveGeometry());
+  settings.setValue("window/state", saveState());
+  if (!close_project()) {
+    event->ignore();
+    return;
+  }
+  event->accept();
+}
+
+}  // namespace ahs::gui

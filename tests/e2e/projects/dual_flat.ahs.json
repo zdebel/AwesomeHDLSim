@@ -1,0 +1,12 @@
+{
+  "name": "dual_flat",
+  "top": "dual_top",
+  "sources": [
+    {
+      "path": "../../hdl/dual_top.sv"
+    }
+  ],
+  "fused": [
+    "dual_top"
+  ]
+}

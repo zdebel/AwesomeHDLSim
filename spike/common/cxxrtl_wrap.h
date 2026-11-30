@@ -77,6 +77,7 @@ struct Module {
         [](void* p, uint32_t i) -> uint32_t* { return PORT_PTR(*static_cast<TOP*>(p), i); }, \
         &spike::Module<TOP>::enum_debug,                                                \
         &spike::Module<TOP>::reset,                                                     \
-        [](void*) {}}; /* enum_debug above already evaluates outlines */                \
+        [](void*) {}, /* enum_debug above already evaluates outlines */                 \
+        [](void*, ahs_message_cb, void*) {}};                                          \
     return &vtable;                                                                     \
   }

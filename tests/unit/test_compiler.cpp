@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "awesomehdlsim/error.h"
+#include "awesomehdlsim/project_document.h"
 #include "internal.h"
 
 using namespace ahs;
@@ -103,6 +104,98 @@ TEST_CASE("names in HDL text") {
   CHECK(verilog_mentions("  Debounce u (.a(a));", "debounce"));
   CHECK_FALSE(verilog_mentions("// debounce\n/* debounce */ \"debounce\" debounce2 my_debounce",
                                "debounce"));
+}
+
+TEST_CASE("processes on both edges are located in the source") {
+  const std::string text =
+      "module m;\n"                                    // 1
+      "  always @(edge clk)\n"                         // 2
+      "    if (x) mem[a] <= d;\n"                      // 3
+      "  /* always @(edge clk) */\n"                   // 4
+      "  always_ff @(posedge edge_clk) mem[a] <= d;\n"  // 5
+      "  always @ ( edge a ) begin\n"                  // 6
+      "    mem[a] <= d;\n"                             // 7
+      "  end\n"                                        // 8
+      "  initial $display(\"edge\");\n"                 // 9
+      "endmodule\n";
+  CHECK(in_dual_edge_process(text, 3, 12));
+  CHECK_FALSE(in_dual_edge_process(text, 5, 33));
+  CHECK(in_dual_edge_process(text, 7, 5));
+  CHECK_FALSE(in_dual_edge_process(text, 9, 11));
+}
+
+TEST_CASE("both edges written separately are joined, in place") {
+  const auto joined = [](const std::string& text) {
+    return join_both_edges(text).value_or("unchanged");
+  };
+  CHECK(joined("always @(posedge clk or negedge clk) q <= d;") ==
+        "always @(edge    clk               ) q <= d;");
+  CHECK(joined("always_ff @ (negedge u.clk[0],\nposedge u.clk[0] or posedge rst)") ==
+        "always_ff @ (edge    u.clk[0] \n                 or posedge rst)");
+  CHECK(joined("@(posedge rst or posedge clk or negedge clk)") ==
+        "@(posedge rst or edge    clk               )");
+  CHECK(joined("@(posedge clk or negedge rst_n)") == "unchanged");
+  CHECK(joined("@(posedge a or posedge a)") == "unchanged");
+  CHECK(joined("// @(posedge clk or negedge clk)\n\"@(posedge c or negedge c)\"") ==
+        "unchanged");
+  CHECK(joined("@(posedge clk or") == "unchanged");
+}
+
+TEST_CASE("effects in a process on both edges get a port for the other edge") {
+  const std::string netlist = R"({"modules": {"m": {"cells": {
+    "w0": {"type": "$memwr_v2", "parameters": {"MEMID": "\\mem", "PORTID": "0",
+           "PRIORITY_MASK": "", "CLK_POLARITY": "0"}, "connections": {}},
+    "w1": {"type": "$memwr_v2", "parameters": {"MEMID": "\\mem", "PORTID": "1",
+           "PRIORITY_MASK": "1", "CLK_POLARITY": "0"}, "connections": {}},
+    "p": {"type": "$print", "parameters": {"TRG_POLARITY": "0"}, "connections": {}}}}}})";
+  const DualEdgeResult r = lower_dual_edge(
+      netlist, {{"m", "w1", "", 0, 0}, {"m", "w0", "", 0, 0}, {"m", "p", "", 0, 0}});
+  CHECK(r.effects == 3);
+  const std::string zero(30, '0');
+  // The copy of port 1 is port 3, with priority over the copy of port 0, port 2.
+  CHECK_THAT(r.netlist, ContainsSubstring("\"PORTID\":\"" + zero + "11\",\"PRIORITY_MASK\":\"100\""));
+  CHECK_THAT(r.netlist, ContainsSubstring("\"PORTID\":\"" + zero + "10\",\"PRIORITY_MASK\":\"00\""));
+  CHECK_THAT(r.netlist, ContainsSubstring(R"("p$other_edge":{"type":"$print","parameters":{"TRG_POLARITY":"1"})"));
+}
+
+TEST_CASE("a register on both edges is rewritten without the clock in its data path") {
+  // The shape read_slang produces for "always @(edge clk) q <= q + 1'b1".
+  const std::string netlist = R"({"modules": {"m": {
+    "netnames": {
+      "clk": {"bits": [2]},
+      "q": {"bits": [3], "attributes": {"init": "1"}},
+      "d": {"bits": [4]},
+      "$driver$q$pos$q": {"bits": [5], "attributes": {}},
+      "$driver$q$neg$q": {"bits": [6], "attributes": {}}},
+    "cells": {
+      "$driver$q$pos": {"type": "$dff", "parameters": {"CLK_POLARITY": "1", "WIDTH": 1},
+                        "connections": {"CLK": [2], "D": [4], "Q": [5]}},
+      "$driver$q$neg": {"type": "$dff", "parameters": {"CLK_POLARITY": "0", "WIDTH": 1},
+                        "connections": {"CLK": [2], "D": [4], "Q": [6]}},
+      "$driver$q$mux": {"type": "$mux", "parameters": {"WIDTH": 1},
+                        "connections": {"A": [6], "B": [5], "S": [2], "Y": [3]}}}}}})";
+  const DualEdgeResult r = lower_dual_edge(netlist);
+  CHECK(r.registers == 1);
+  CHECK_THAT(r.netlist, !ContainsSubstring("\"type\":\"$mux\""));
+  CHECK_THAT(r.netlist, ContainsSubstring("$driver$q$into_pos"));
+  CHECK_THAT(r.netlist, ContainsSubstring("$driver$q$into_neg"));
+  // The initial value moved from q to the rising edge register.
+  CHECK_THAT(r.netlist, ContainsSubstring(
+                            R"("q":{"bits":[3],"attributes":{}})"));
+  CHECK_THAT(r.netlist, ContainsSubstring(
+                            R"("$driver$q$pos$q":{"bits":[5],"attributes":{"init":"1"}})"));
+  CHECK_THAT(r.netlist, ContainsSubstring(
+                            R"("$driver$q$neg$q":{"bits":[6],"attributes":{"init":"0"}})"));
+
+  // Nothing to do, and nothing rewritten.
+  CHECK(lower_dual_edge(R"({"modules": {"m": {}}})").netlist.empty());
+  // Two such halves that are not joined as expected must not pass silently.
+  std::string odd = netlist;
+  const std::size_t select = odd.find(R"("S": [2])");
+  REQUIRE(select != std::string::npos);
+  odd.replace(select, 8, R"("S": [4])");
+  CHECK_THROWS_MATCHES(lower_dual_edge(odd), Error,
+                       MessageMatches(ContainsSubstring("unrecognised")));
 }
 
 TEST_CASE("diagnostics of all tools are understood") {
@@ -254,4 +347,37 @@ TEST_CASE("files are rewritten only when they change") {
   CHECK(Hash().add("ab").add("c").hex() != Hash().add("a").add("bc").hex());
   CHECK(Hash().add("x").hex() == Hash().add("x").hex());
   CHECK(Hash().add("x").hex().size() == 32);
+}
+
+TEST_CASE("a project file can be created and edited") {
+  const Directory dir("document");
+  const fs::path file = dir.path / "p.ahs.json";
+  create_project(file);
+  CHECK(read_project_overview(file).sources.empty());
+
+  const fs::path a = dir.write("rtl/a.sv", ""), b = dir.write("b.sv", "");
+  add_project_sources(file, {a, b, a});
+  set_project_top(file, "a");
+  ProjectOverview overview = read_project_overview(file);
+  CHECK(overview.top == "a");
+  CHECK(overview.sources == std::vector<fs::path>{a, b});
+  CHECK_THAT(read_file(file), ContainsSubstring("\"rtl/a.sv\""));
+
+  remove_project_source(file, a);
+  CHECK(read_project_overview(file).sources == std::vector<fs::path>{b});
+
+  // Other keys survive an edit, in their order.
+  dir.write("q.ahs.json", R"({"zeta": 1, // comment
+    "top": "t", "board": {"components": [
+      {"id": "c", "type": "clock", "params": {"freq_hz": 5, "phase": "1ns"}}]}})");
+  set_project_top(dir.path / "q.ahs.json", "u");
+  const std::string text = read_file(dir.path / "q.ahs.json");
+  CHECK(text.find("zeta") < text.find("top"));
+  overview = read_project_overview(dir.path / "q.ahs.json");
+  REQUIRE(overview.components.size() == 1);
+  CHECK(overview.components[0].params ==
+        std::vector<std::pair<std::string, std::string>>{{"freq_hz", "5"}, {"phase", "1ns"}});
+
+  CHECK_THROWS_AS(read_project_overview(dir.write("bad.ahs.json", "[")), Error);
+  CHECK_THROWS_AS(read_project_overview(dir.path / "missing"), Error);
 }

@@ -29,7 +29,7 @@ using detail::read_file;
 using detail::write_if_changed;
 
 // Change when the generated code or the cache layout changes.
-constexpr const char* kFormat = "ahs-cache-1";
+constexpr const char* kFormat = "ahs-cache-2";
 
 const std::vector<std::string> kCompileFlags = {
     "-std=c++20", "-O2", "-fPIC", "-shared", "-fvisibility=hidden", "-fvisibility-inlines-hidden"};
@@ -233,6 +233,10 @@ class Builder {
       if (located_error && d.file.empty() && d.message.find("import failed") != std::string::npos)
         continue;
       d.file = paths.real(d.file);
+      if (d.message.find("$midff") != std::string::npos)
+        d.message =
+            "a VHDL process using both clock edges cannot be synthesized by GHDL; use one "
+            "process for rising_edge and another for falling_edge";
       result_.diagnostics.push_back(std::move(d));
     }
     if (r.exit_code != 0) {
@@ -253,9 +257,119 @@ class Builder {
     fs::remove_all(work);
     fs::create_directories(work);
     detail::ScriptPaths paths(settings_.project_dir, work / "links");
-    yosys("elaborate", detail::elaboration_script(settings_, paths, work), paths, "elaborate", 0);
+    const BuildSettings staged = stage_sources(paths);
+    yosys("elaborate", detail::elaboration_script(staged, paths, work), paths, "elaborate", 0);
     netlist_full_ = read_file(work / "netlist_full.json");
+    handle_dual_edges(paths);
     return detail::parse_netlist(netlist_full_);
+  }
+
+  // Rewrites logic on both clock edges, which the frontend alone gets wrong.
+  void handle_dual_edges(detail::ScriptPaths& paths) {
+    std::map<fs::path, std::string> texts;
+    std::vector<detail::ClockedEffect> both;
+    for (const detail::ClockedEffect& effect : detail::clocked_effects(netlist_full_)) {
+      const fs::path file =
+          paths.real((settings_.project_dir / effect.file).lexically_normal());
+      if (!texts.count(file)) {
+        std::string text = fs::is_regular_file(file) ? read_file(file) : std::string();
+        // Positions refer to what the frontend read.
+        if (auto joined = detail::join_both_edges(text)) text = std::move(*joined);
+        texts[file] = std::move(text);
+      }
+      if (detail::in_dual_edge_process(texts[file], effect.line, effect.column))
+        both.push_back(effect);
+    }
+
+    const detail::DualEdgeResult lowered = detail::lower_dual_edge(netlist_full_, both);
+    if (lowered.netlist.empty()) return;
+    const fs::path work = cache_ / "work";
+    write_if_changed(work / "dual_edge.json", lowered.netlist);
+    yosys("dual_edge",
+          "read_json " + paths.file(work / "dual_edge.json") + "\nwrite_rtlil " +
+              paths.file(work / "elab.il") + "\n",
+          paths, "elaborate", 0);
+  }
+
+  // The settings to elaborate with. Verilog files that name both edges separately
+  // are replaced by rewritten copies, inside a mirror of their directory so that
+  // the files they refer to are still found next to them.
+  BuildSettings stage_sources(detail::ScriptPaths& paths) {
+    auto is_verilog = [](const fs::path& p) {
+      const std::string e = p.extension().string();
+      return e == ".v" || e == ".sv" || e == ".vh" || e == ".svh" || e == ".inc";
+    };
+    std::set<fs::path> candidates = detail::find_dependencies(settings_);
+    for (const SourceFile& f : settings_.sources)
+      if (f.language != Language::Vhdl) candidates.insert(f.path);
+    std::map<fs::path, std::string> rewritten;
+    for (const fs::path& file : candidates) {
+      const bool source = std::any_of(
+          settings_.sources.begin(), settings_.sources.end(),
+          [&](const SourceFile& f) { return f.path == file && f.language != Language::Vhdl; });
+      if ((!source && !is_verilog(file)) || !fs::is_regular_file(file)) continue;
+      if (auto text = detail::join_both_edges(read_file(file)))
+        rewritten.emplace(file, std::move(*text));
+    }
+    BuildSettings staged = settings_;
+    if (rewritten.empty()) return staged;
+
+    auto below = [](const fs::path& path, const fs::path& directory) {
+      const fs::path relative = path.lexically_relative(directory);
+      return !relative.empty() && *relative.begin() != "..";
+    };
+    std::vector<fs::path> roots;
+    for (const auto& entry : rewritten) roots.push_back(entry.first.parent_path());
+    std::sort(roots.begin(), roots.end());
+    std::vector<std::pair<fs::path, fs::path>> mirrors;  // original, stand-in
+    for (const fs::path& directory : roots) {
+      if (std::any_of(mirrors.begin(), mirrors.end(), [&](const auto& m) {
+            return directory == m.first || below(directory, m.first);
+          }))
+        continue;
+      const fs::path stand_in =
+          cache_ / "work" / ("staged" + std::to_string(mirrors.size()));
+      mirror(directory, stand_in, rewritten);
+      paths.alias(stand_in, directory);
+      mirrors.emplace_back(directory, stand_in);
+    }
+    auto moved = [&](const fs::path& path) {
+      for (const auto& [original, stand_in] : mirrors) {
+        if (path == original) return stand_in;
+        if (below(path, original)) return stand_in / path.lexically_relative(original);
+      }
+      return path;
+    };
+    for (SourceFile& f : staged.sources)
+      if (f.language != Language::Vhdl) f.path = moved(f.path);
+    for (fs::path& d : staged.include_dirs) d = moved(d);
+    return staged;
+  }
+
+  // Links to everything in `from`, except that rewritten files (and directories
+  // containing them) are real.
+  static void mirror(const fs::path& from, const fs::path& to,
+                     const std::map<fs::path, std::string>& rewritten) {
+    fs::create_directories(to);
+    for (const fs::directory_entry& entry : fs::directory_iterator(from)) {
+      const fs::path& path = entry.path();
+      const fs::path target = to / path.filename();
+      if (const auto it = rewritten.find(path); it != rewritten.end()) {
+        write_if_changed(target, it->second);
+        continue;
+      }
+      const bool holds = entry.is_directory() &&
+                         std::any_of(rewritten.begin(), rewritten.end(), [&](const auto& r) {
+                           const fs::path relative = r.first.lexically_relative(path);
+                           return !relative.empty() && *relative.begin() != "..";
+                         });
+      if (holds)
+        mirror(path, target, rewritten);
+      else if (entry.is_directory())
+        fs::create_directory_symlink(path, target);
+      else
+        fs::create_symlink(path, target);
+    }
   }
 
   // Generates the C++ of every module. Returns module name -> library path

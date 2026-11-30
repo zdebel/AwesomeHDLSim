@@ -3,13 +3,16 @@
 A Verilog/VHDL simulator with a Qt GUI. See [PLAN.md](PLAN.md) for the design and phases.
 
 Status: phases 1 (proof of concept, see [docs/phase1-spike.md](docs/phase1-spike.md)),
-2 (simulation engine) and 3 (compiler) are done: `ahs-run` builds a project and simulates it.
-There is no GUI yet. Linux only for now.
+2 (simulation engine), 3 (compiler) and 4 (GUI skeleton) are done: projects are built and
+simulated with `ahs-run` or in the application `ahs-gui`. Linux only for now.
 
 ## Building (Linux or WSL)
 
 Requirements: a C++20 compiler, CMake 3.24 or newer, Ninja, and for simulating HDL
 [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) release `2026-11-30`.
+The GUI needs Qt 6.4 or newer and KSyntaxHighlighting; without them it is skipped
+(or configure with `-DAHS_BUILD_GUI=OFF`). On Arch or Manjaro:
+`sudo pacman -S --needed qt6-base qt6-wayland syntax-highlighting ttf-dejavu`.
 
 `scripts/build.sh` expects this layout (override with `AHS_TOOLS`):
 
@@ -36,6 +39,23 @@ engine and its unit tests still build.
 
 nlohmann/json and Catch2 are taken from the system if installed, otherwise downloaded at
 configure time.
+
+## The application
+
+```sh
+export AHS_NINJA=~/tools/venv/bin/ninja     # only if ninja is not on the PATH
+build/gui/ahs-gui tests/e2e/projects/blinky.ahs.json
+```
+
+Build with F7, then Run (F5), Pause (F6), Step (F10) and Reset (Shift+F5). Step advances by
+clock edges (half cycles, so that logic on both edges can be followed), by whole cycles, which
+end after a rising edge, or by time; with several clocks it is the first one of the board.
+The step size and
+the speed (from as fast as possible down to 20 ns of simulation per second) are in the
+toolbar; the Signals panel shows the top ports and component outputs. Double-click a problem
+to go to its source line. The toolchain can also be set under File → Settings.
+
+New projects and adding or removing files rewrite the project file, which drops its comments.
 
 ## Running a simulation
 

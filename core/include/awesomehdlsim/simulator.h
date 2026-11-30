@@ -52,6 +52,14 @@ struct MemoryInfo {
   std::uint32_t* data;  // depth words of Value::chunks_for(width) chunks
 };
 
+// Something the design printed, or an assertion that failed.
+struct Message {
+  Time time = 0;
+  std::string instance;
+  bool assertion = false;
+  std::string text;  // as the design wrote it, including any newline
+};
+
 struct Statistics {
   std::uint64_t time_steps = 0;
   std::uint64_t deltas = 0;  // commit phases
@@ -92,6 +100,11 @@ class Simulator {
   Value read(PortRef port) const;
 
   Time now() const { return now_; }
+  // Time of the earliest pending event.
+  std::optional<Time> next_event() const {
+    if (events_.empty()) return std::nullopt;
+    return events_.top().when;
+  }
   // `when` must not lie in the past.
   void schedule(Time when, EventKind kind, std::function<void()> action);
   // Runs delta cycles until nothing changes.
@@ -103,6 +116,11 @@ class Simulator {
   void on_step(std::function<void(Time)> observer);
 
   // --- Observation. ---
+
+  // Receives the messages of all instances. Without a handler they go to stderr.
+  void on_message(std::function<void(const Message&)> handler) {
+    message_handler_ = std::move(handler);
+  }
 
   // All ports of all instances plus the internal signals the modules report.
   std::vector<Signal> signals();
@@ -116,8 +134,15 @@ class Simulator {
 
  private:
   struct Net;
+  // What a module library is given to call back with; its address must not move.
+  struct MessageTarget {
+    Simulator* simulator;
+    InstanceId instance;
+  };
+  static void deliver_message(int kind, const char* text, void* target);
   struct Instance {
     std::shared_ptr<ModuleLibrary> library;
+    std::unique_ptr<MessageTarget> messages;
     std::string path;
     void* handle = nullptr;
     std::vector<std::uint32_t*> ports;
@@ -181,6 +206,7 @@ class Simulator {
   Time now_ = 0;
   bool started_ = false;
   std::vector<std::function<void(Time)>> observers_;
+  std::function<void(const Message&)> message_handler_;
   Statistics statistics_;
 };
 

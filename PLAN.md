@@ -213,7 +213,7 @@ Step 2 must be complete before any `commit()`, otherwise a clock passing through
 
 ### 4.5 Run modes
 
-- `run`, `pause`, `step N` (N cycles of a chosen clock or N time units), `run-until <signal condition>`.
+- `run`, `pause`, `step N` (N clock **edges** or cycles of a chosen clock, or N time units), `run-until <signal condition>`. Stepping by edges is the default, because designs may use both edges (DDR). Choosing the clock is still to do: the first clock of the board is used.
 - Pacing: real-time with a ratio (e.g. 1 s simulated = 1 s wall clock; 1 µs simulated = 1 s wall clock) or "as fast as possible".
 - Statistics: cycles/s, deltas/step, time spent in `eval` per module (profiling).
 
@@ -364,6 +364,7 @@ A single `project.ahs.json` (or TOML) + a `.cache/` directory:
 
 1. **Change detection**: hash of sources, the files they name, settings and toolchain. Unchanged → nothing runs.
 2. **Elaboration** (one Yosys run): `ghdl` for VHDL (each unit in its own design, then merged), `read_slang --keep-hierarchy`, `hierarchy`, `proc`; writes RTLIL and the unflattened netlist JSON.
+   Before step 3, processes on both clock edges are rewritten (`dual_edge.cpp`): the frontend selects between two flip-flops with the clock, which simulates wrongly, and performs memory writes and `$display` on one edge only. `posedge x or negedge x` is turned into `edge x` in a copy of the source.
 3. **Code generation** (one Yosys run), per module: flatten if fused, cut out children (`expose -evert`), strip source attributes, renumber private names, `write_cxxrtl`. Equal modules produce equal bytes.
 4. **ABI wrapper** generated from the module's port list.
 5. **Compilation**: libraries named by the hash of their code; Ninja builds the missing ones.
@@ -468,11 +469,13 @@ Goal: validate the whole concept before writing production code.
 
 ### Phase 4 — GUI skeleton (2 weeks)
 
-- [ ] Main window with docks: project tree, editor, log, properties.
-- [ ] Open/save project.
-- [ ] Build from the GUI (background), clickable errors.
-- [ ] Simulation thread, command queue, snapshots.
-- [ ] Run / pause / step / reset controls, simulation time and cycles/s display.
+- [x] Main window with docks: project tree, editor, log, properties.
+- [x] Open/save project.
+- [x] Build from the GUI (background), clickable errors.
+- [x] Simulation thread, command queue, snapshots.
+- [x] Run / pause / step / reset controls, simulation time and cycles/s display.
+
+**Status**: done on 2026-11-30. The simulation thread is in `core/` (`runner.h`, testable without Qt). The editor is `QPlainTextEdit` with KSyntaxHighlighting. A signals table stands in for the board and schematic. The properties panel shows instance ports but no parameter values (the ABI does not carry them yet); component parameters are read-only until phase 6. Not included: run-until a signal condition (4.5).
 
 **Acceptance criteria**: blinky can be built and run from the GUI; the GUI stays responsive during builds and simulation.
 

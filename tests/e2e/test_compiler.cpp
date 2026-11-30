@@ -377,6 +377,92 @@ endmodule
   CHECK(d.get("q") == 0x555);
 }
 
+TEST_CASE("messages and assertions of a design reach the host", "[compiler]") {
+  Sandbox s("both edges messages");
+  // Included file and $readmemh next to a source that is rewritten.
+  s.write("rtl/limit.svh", "`define LIMIT 4\n");
+  s.write("rtl/start.hex", "2\n");
+  s.write("rtl/talker.sv", R"(`include "limit.svh"
+module talker (input logic clk, output logic [3:0] n);
+  logic [3:0] start [0:0];
+  initial $readmemh("start.hex", start);
+  initial n = 0;
+  always @(posedge clk or negedge clk) begin
+    n <= n + 1;
+    $display("n=%0d from %0d", n, start[0]);
+    assert (n < `LIMIT) else $error("too big");
+  end
+endmodule
+)");
+  s.write("rtl/top.sv", R"(module top (input logic clk, output logic [3:0] n, output logic [3:0] m);
+  talker u (.clk(clk), .n(n));
+  // Settles across the boundary in several evaluations: still printed once.
+  logic [3:0] copy;
+  passer p (.in(n), .out(copy));
+  always @(posedge clk) begin m <= copy; $display("top %0d", copy); end
+endmodule
+module passer (input logic [3:0] in, output logic [3:0] out);
+  assign out = in;
+endmodule
+)");
+  s.write("p.ahs.json", R"({"top": "top",
+    "sources": [{"path": "rtl/talker.sv"}, {"path": "rtl/top.sv"}]})");
+  Loaded d(s.succeed());
+  std::vector<Message> messages;
+  d.sim.on_message([&](const Message& m) { messages.push_back(m); });
+  d.tick(3);  // six edges, three of them rising
+  auto count = [&](const std::string& instance, bool assertion) {
+    return std::count_if(messages.begin(), messages.end(), [&](const Message& m) {
+      return m.instance == instance && m.assertion == assertion;
+    });
+  };
+  CHECK(d.get("n") == 5);  // the first tick starts with the clock already low
+  CHECK(count("top.u", false) == 5);
+  CHECK(count("top", false) == 3);
+  CHECK(count("top.u", true) == 1);  // n == 4; the simulation went on
+  const auto first = std::find_if(messages.begin(), messages.end(), [](const Message& m) {
+    return m.instance == "top.u";
+  });
+  REQUIRE(first != messages.end());
+  CHECK(first->text == "n=0 from 2\n");
+}
+
+TEST_CASE("errors in a rewritten source point into the original", "[compiler]") {
+  Sandbox s("both edges error");
+  s.write("m.sv",
+          "module m (input logic clk, output logic q);\n"
+          "  always @(posedge clk or negedge clk) q <= ~q;\n"
+          "  assign q2 = nothing;\n"
+          "endmodule\n");
+  s.write("p.ahs.json", R"({"top": "m", "sources": [{"path": "m.sv"}]})");
+  const BuildResult r = s.build();
+  CHECK_FALSE(r.success);
+  const Diagnostic* d = first_error(r);
+  REQUIRE(d);
+  CHECK(d->file == s.dir / "m.sv");
+  CHECK(d->line == 3);
+}
+
+TEST_CASE("a VHDL process on both edges is explained", "[compiler]") {
+  Sandbox s("vhdl both edges");
+  s.write("v.vhd", R"(library ieee;
+use ieee.std_logic_1164.all;
+entity v is port (clk, a, b : in std_logic; q : out std_logic); end entity;
+architecture r of v is signal c : std_logic := '0'; begin
+  process (clk) begin
+    if rising_edge(clk) then c <= a; elsif falling_edge(clk) then c <= b; end if;
+  end process;
+  q <= c;
+end architecture;
+)");
+  s.write("p.ahs.json", R"({"top": "v", "sources": [{"path": "v.vhd"}]})");
+  const BuildResult r = s.build();
+  CHECK_FALSE(r.success);
+  const Diagnostic* d = first_error(r);
+  REQUIRE(d);
+  CHECK(d->message.find("another for falling_edge") != std::string::npos);
+}
+
 TEST_CASE("a cancelled build leaves nothing half done", "[compiler]") {
   const Sandbox s = mixed_sandbox();
   const BuildSettings settings = load_build_settings(s.dir / "p.ahs.json");

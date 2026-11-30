@@ -9,6 +9,7 @@
 
 #include "awesomehdlsim/design.h"
 #include "awesomehdlsim/error.h"
+#include "awesomehdlsim/sources.h"
 
 using namespace ahs;
 
@@ -111,6 +112,109 @@ TEST_CASE("three levels of hierarchy sharing libraries", "[designs]") {
 
 TEST_CASE("a VHDL entity under SystemVerilog", "[designs]") {
   compare_with_flat("mixed", 2, {{"button", 1, 6}}, {"clean"});
+}
+
+// Data changes while the clock is stable, then an edge arrives.
+TEST_CASE("logic on both clock edges (DDR)", "[designs]") {
+  for (const char* name : {"ddr", "ddr_flat"}) {
+    INFO(name);
+    Loaded d(name);
+    const SourceId clk = d.sim.add_source("board_clk", 1);
+    d.sim.connect_source(clk, d.port("clk"));
+    start_clock(d.sim, clk, {100e6, 0.5, 0});  // an edge every 5 ns from 5 ns on
+    std::mt19937 rng(11);
+    std::uint64_t rise = 0, fall = 0, pair = 0;
+    for (std::uint64_t edge = 1; edge <= 400; ++edge) {
+      const std::uint64_t data = rng() & 0xff;
+      d.set("d", data);
+      d.sim.run_until(static_cast<Time>(edge) * 5 * kNanosecond);
+      const bool rising = edge % 2 == 1;
+      if (rising) {
+        rise = data;
+      } else {
+        pair = rise << 8 | data;
+        fall = data;
+      }
+      INFO("edge " << edge);
+      REQUIRE(d.get("clk") == rising);
+      REQUIRE(d.get("rise_q") == rise);
+      REQUIRE(d.get("fall_q") == fall);
+      REQUIRE(d.get("serial") == (rising ? rise : fall));
+      REQUIRE(d.get("edges") == edge);
+      REQUIRE(d.get("pair") == pair);
+    }
+  }
+}
+
+// Every register of dual_top against a model, over random inputs. Inputs change
+// while the clock is stable; the asynchronous ones act at once.
+TEST_CASE("processes on both clock edges", "[designs]") {
+  for (const char* name : {"dual", "dual_flat"}) {
+    INFO(name);
+    Loaded d(name);
+    std::mt19937 rng(23);
+    std::uint8_t count = 5, acc = 0, with_rst = 0, with_set = 0, split = 0, looked_up = 0,
+                 child = 1, feedback = 0, seen_rise = 0, seen_fall = 0;
+    std::uint8_t ram[8] = {}, spelled_out = 0;
+    std::uint8_t data = 0;
+    auto compare = [&](int half, const char* when) {
+      INFO("half cycle " << half << " " << when);
+      REQUIRE(d.get("count") == count);
+      REQUIRE(d.get("acc") == acc);
+      REQUIRE(d.get("with_rst") == with_rst);
+      REQUIRE(d.get("with_set") == with_set);
+      REQUIRE(d.get("split") == split);
+      REQUIRE(d.get("looked_up") == looked_up);
+      REQUIRE(d.get("child_q") == child);
+      REQUIRE(d.get("feedback") == feedback);
+      REQUIRE(d.get("seen_rise") == seen_rise);
+      REQUIRE(d.get("seen_fall") == seen_fall);
+      REQUIRE(d.get("stored") == ram[(data >> 3) & 7]);
+      REQUIRE(d.get("spelled_out") == spelled_out);
+    };
+    d.set("clk", 0);
+    d.set("set_n", 1);
+    d.sim.settle();
+    compare(0, "initially");
+    for (int half = 1; half <= 3000; ++half) {
+      const bool rst = rng() % 11 == 0, set_n = rng() % 13 != 0;
+      const bool clear = rng() % 17 == 0, en = rng() % 3 != 0;
+      data = static_cast<std::uint8_t>(rng());
+      d.set("rst", rst);
+      d.set("set_n", set_n);
+      d.set("clear", clear);
+      d.set("en", en);
+      d.set("d", data);
+      d.sim.settle();
+      if (rst) with_rst = 3;
+      if (!set_n) with_set = 0xf0;
+      compare(half, "before the edge");
+
+      const bool rising = half % 2 == 1;
+      d.set("clk", rising);
+      d.sim.settle();
+      // All right hand sides are read before any register changes.
+      const std::uint8_t old_count = count, old_child = child, old_feedback = feedback,
+                         old_split = split;
+      count = static_cast<std::uint8_t>(old_count + 1);
+      if (clear)
+        acc = 0;
+      else if (en)
+        acc = static_cast<std::uint8_t>(acc + data);
+      if (!rst) with_rst = static_cast<std::uint8_t>(with_rst + data);
+      if (set_n) with_set = static_cast<std::uint8_t>(with_set ^ data);
+      split = static_cast<std::uint8_t>(((old_split & 0x0f) << 4) |
+                                        ((old_split + data) & 0x0f));
+      looked_up = static_cast<std::uint8_t>((old_count & 15) * (old_count & 15));
+      child = static_cast<std::uint8_t>(old_child + old_feedback);
+      feedback = static_cast<std::uint8_t>(old_child ^ data);
+      (rising ? seen_rise : seen_fall) = old_count;
+      if (en) ram[data & 7] = data;
+      if (clear) ram[old_count & 7] = old_count;
+      spelled_out = static_cast<std::uint8_t>(spelled_out + 3);
+      compare(half, "after the edge");
+    }
+  }
 }
 
 TEST_CASE("internal signals are found by hierarchical path", "[designs]") {

@@ -1,6 +1,7 @@
 #include "awesomehdlsim/simulator.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <set>
 
@@ -58,11 +59,26 @@ InstanceId Simulator::add_instance(std::shared_ptr<ModuleLibrary> library, std::
   instance.input_driven.assign(vt.n_ports, false);
 
   const InstanceId id = instances_.size();
+  instance.messages = std::make_unique<MessageTarget>(MessageTarget{this, id});
+  vt.set_message_handler(instance.handle, &Simulator::deliver_message, instance.messages.get());
   paths_.emplace(instance.path, id);
   instances_.push_back(std::move(instance));
   instances_.back().need_eval = false;
   mark(id);
   return id;
+}
+
+void Simulator::deliver_message(int kind, const char* text, void* target) {
+  const MessageTarget& t = *static_cast<MessageTarget*>(target);
+  Simulator& sim = *t.simulator;
+  const Message message{sim.now_, sim.instances_[t.instance].path, kind == AHS_MSG_ASSERTION,
+                        text};
+  if (sim.message_handler_)
+    sim.message_handler_(message);
+  else
+    std::fprintf(stderr, "%s %s: %s%s\n", format_time(message.time).c_str(),
+                 message.instance.c_str(), message.assertion ? "assertion failed " : "",
+                 message.text.c_str());
 }
 
 const ahs_port_desc& Simulator::port_desc(PortRef p) const {

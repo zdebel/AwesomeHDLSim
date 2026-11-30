@@ -194,6 +194,13 @@ int run(const Options& options) {
     return 0;
   }
 
+  simulator.on_message([](const ahs::Message& m) {
+    std::string text = m.text;
+    while (text.ends_with('\n')) text.pop_back();
+    std::printf("[%s] %s: %s%s\n", ahs::format_time(m.time).c_str(), m.instance.c_str(),
+                m.assertion ? "assertion failed " : "", text.c_str());
+  });
+
   std::ofstream vcd;
   std::optional<ahs::Tracer> tracer;
   if (!options.vcd.empty()) {

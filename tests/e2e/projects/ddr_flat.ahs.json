@@ -1,0 +1,12 @@
+{
+  "name": "ddr_flat",
+  "top": "ddr_top",
+  "sources": [
+    {
+      "path": "../../hdl/ddr_top.sv"
+    }
+  ],
+  "fused": [
+    "ddr_top"
+  ]
+}

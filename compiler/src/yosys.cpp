@@ -164,7 +164,8 @@ std::string elaboration_script(const BuildSettings& s, ScriptPaths& paths,
     for (std::size_t i = 0; i < units.size(); ++i)
       line("design -copy-from ahs_vhdl" + std::to_string(i) + " *");
 
-    std::string slang = "read_slang --keep-hierarchy --diag-json " +
+    // Registers on both edges are rewritten afterwards, see dual_edge.cpp.
+    std::string slang = "read_slang --keep-hierarchy --allow-dual-edge-ff --diag-json " +
                         paths.file(out_dir / "slang.json") + " --top " + checked(s.top, "top");
     for (const fs::path& dir : s.include_dirs) slang += " -I " + paths.directory(dir);
     for (const auto& [name, value] : s.defines)

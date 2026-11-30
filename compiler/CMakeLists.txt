@@ -5,8 +5,10 @@ add_library(ahs_compiler STATIC
   src/build.cpp
   src/codegen.cpp
   src/diagnostics.cpp
+  src/dual_edge.cpp
   src/files.cpp
   src/process_posix.cpp
+  src/project_document.cpp
   src/settings.cpp
   src/sources.cpp
   src/toolchain.cpp
