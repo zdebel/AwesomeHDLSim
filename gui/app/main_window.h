@@ -10,6 +10,7 @@
 #include "app/panels.h"
 #include "app/simulation_controller.h"
 #include "editor/editor_tabs.h"
+#include "schematic/schematic_panel.h"
 
 namespace ahs::gui {
 
@@ -31,6 +32,7 @@ class MainWindow : public QMainWindow {
 
   const QString& project_file() const { return project_; }
   EditorTabs& editors() { return *editors_; }
+  SchematicPanel& schematic() { return *schematic_; }
   BuildController& builder() { return *builder_; }
   SimulationController& simulation() { return *simulation_; }
   ProjectPanel& project_panel() { return *project_panel_; }
@@ -52,10 +54,13 @@ class MainWindow : public QMainWindow {
   void refresh_project();
   void build_finished(const BuildOutcome& outcome);
   void step();
+  void open_source(const QString& file, int line = 0, int column = 0);
   void update_actions();
   void update_status();
 
   QString project_;
+  QTabWidget* views_;  // the schematic and the source editors
+  SchematicPanel* schematic_;
   EditorTabs* editors_;
   BuildController* builder_;
   SimulationController* simulation_;

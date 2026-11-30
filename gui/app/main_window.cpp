@@ -56,10 +56,15 @@ QString format_simulation_time(Time time) {
 
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent),
+      views_(new QTabWidget),
+      schematic_(new SchematicPanel),
       editors_(new EditorTabs),
       builder_(new BuildController(this)),
       simulation_(new SimulationController(this)) {
-  setCentralWidget(editors_);
+  views_->addTab(schematic_, tr("Schematic"));
+  views_->addTab(editors_, tr("Sources"));
+  views_->setCurrentWidget(editors_);
+  setCentralWidget(views_);
   resize(1280, 820);
   create_docks();
   create_actions();
@@ -71,14 +76,23 @@ MainWindow::MainWindow(QWidget* parent)
     if (QFileInfo(file) == QFileInfo(project_)) refresh_project();
   });
   connect(project_panel_, &ProjectPanel::open_requested, this,
-          [this](const QString& file) { editors_->open_file(file); });
+          [this](const QString& file) { open_source(file); });
+  connect(project_panel_, &ProjectPanel::instance_requested, this, [this](const QString& path) {
+    schematic_->show_instance(path);
+    views_->setCurrentWidget(schematic_);
+  });
+  connect(schematic_, &SchematicPanel::selected, properties_,
+          &PropertiesPanel::show_properties);
+  connect(schematic_, &SchematicPanel::message, this, [this](const QString& t) { say(t); });
+  connect(schematic_, &SchematicPanel::probes_changed, this,
+          [this] { simulation_->set_probes(schematic_->probe_paths()); });
   connect(project_panel_, &ProjectPanel::remove_requested, this,
           [this](const QString& file) { remove_file(file); });
   connect(project_panel_, &ProjectPanel::selected, properties_,
           &PropertiesPanel::show_properties);
   connect(problems_, &ProblemsPanel::location_requested, this,
           [this](const QString& file, int line, int column) {
-            if (CodeEditor* e = editors_->open_file(file)) e->go_to(line, column);
+            open_source(file, line, column);
           });
   connect(builder_, &BuildController::progress, this, [this](const QString& text) {
     log_->appendPlainText(text);
@@ -98,6 +112,11 @@ MainWindow::MainWindow(QWidget* parent)
   });
   connect(simulation_, &SimulationController::updated, this, [this] {
     signals_->set_values(simulation_->state().values);
+    const Snapshot& s = simulation_->state();
+    if (!simulation_->loaded())
+      schematic_->set_values({});
+    else if (s.probe_set == simulation_->probe_set())
+      schematic_->set_values(s.probes);
     update_status();
     update_actions();
   });
@@ -296,6 +315,13 @@ void MainWindow::show_message(const Message& m) {
   if (assertions_listed_++ == 0) problems_dock_->raise();
 }
 
+void MainWindow::open_source(const QString& file, int line, int column) {
+  CodeEditor* editor = editors_->open_file(file);
+  if (!editor) return;
+  views_->setCurrentWidget(editors_);
+  if (line) editor->go_to(line, column);
+}
+
 bool MainWindow::open_project(const QString& file) {
   const QString absolute = QFileInfo(file).absoluteFilePath();
   ProjectOverview overview;
@@ -328,6 +354,8 @@ bool MainWindow::close_project() {
   if (!editors_->close_all()) return false;
   builder_->cancel();
   simulation_->unload();
+  schematic_->clear();
+  views_->setCurrentWidget(editors_);
   project_.clear();
   project_panel_->clear_project();
   properties_->show_properties({});
@@ -377,6 +405,7 @@ void MainWindow::build() {
   if (!editors_->save_all()) return;
   // The running simulation belongs to the previous sources.
   simulation_->unload();
+  schematic_->set_values({});
   project_panel_->show_design({});
   problems_->clear();
   assertions_listed_ = 0;
@@ -416,6 +445,11 @@ void MainWindow::build_finished(const BuildOutcome& outcome) {
                          .arg(r.reused));
   try {
     project_panel_->show_design(load_design(r.manifest));
+    // Chosen block positions are kept beside the project file.
+    std::filesystem::path positions = to_path(project_);
+    positions.replace_extension(".layout.json");
+    schematic_->load(r.manifest.parent_path() / "netlist_full.json", positions);
+    views_->setCurrentWidget(schematic_);
     simulation_->load(project_session(r.manifest, to_path(project_)));
   } catch (const std::exception& e) {
     report(QString::fromUtf8(e.what()));

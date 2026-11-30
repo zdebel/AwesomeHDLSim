@@ -16,12 +16,13 @@ add_library(ahs_gui STATIC
   app/settings.cpp
   app/simulation_controller.cpp
   editor/code_editor.cpp
-  editor/editor_tabs.cpp)
+  editor/editor_tabs.cpp
+  schematic/schematic_panel.cpp)
 add_library(ahs::gui ALIAS ahs_gui)
 set_target_properties(ahs_gui PROPERTIES AUTOMOC ON)
 target_include_directories(ahs_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(ahs_gui
-  PUBLIC ahs::core ahs::compiler Qt6::Widgets KF6::SyntaxHighlighting)
+  PUBLIC ahs::core ahs::compiler ahs::schematic Qt6::Widgets KF6::SyntaxHighlighting)
 # The engine has members called signals(), which Qt's keyword macros would break.
 target_compile_definitions(ahs_gui PUBLIC QT_NO_KEYWORDS)
 target_compile_options(ahs_gui PRIVATE ${AHS_WARNINGS})

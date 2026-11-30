@@ -52,13 +52,15 @@ Snapshot paused(SimulationRunner& runner) {
 
 TEST_CASE("the queue is first in, first out and bounded") {
   SpscQueue<int, 3> queue;
-  CHECK_FALSE(queue.pop());
+  int item = -1;
+  CHECK_FALSE(queue.pop(item));
+  CHECK(item == -1);
   for (int i = 0; i < 3; ++i) CHECK(queue.push(int(i)));
   CHECK_FALSE(queue.push(9));
-  CHECK(queue.pop() == 0);
+  CHECK((queue.pop(item) && item == 0));
   CHECK(queue.push(3));
-  for (int i = 1; i < 4; ++i) CHECK(queue.pop() == i);
-  CHECK_FALSE(queue.pop());
+  for (int i = 1; i < 4; ++i) CHECK((queue.pop(item) && item == i));
+  CHECK_FALSE(queue.pop(item));
 }
 
 TEST_CASE("queue and triple buffer work across threads") {
@@ -81,8 +83,8 @@ TEST_CASE("queue and triple buffer work across threads") {
     const Pair& p = buffer.front();
     consistent &= p.a == -p.b && p.a >= newest;
     newest = p.a;
-    if (const auto item = queue.pop()) {
-      consistent &= *item == expected;
+    if (int item = 0; queue.pop(item)) {
+      consistent &= item == expected;
       ++expected;
     }
   }
@@ -256,6 +258,29 @@ TEST_CASE("a failing simulation reports the error until it is reset") {
   s = paused(runner);
   CHECK(s.state == RunState::Paused);
   CHECK(s.message.empty());
+}
+
+TEST_CASE("probed signals are reported and survive a reset") {
+  SimulationRunner runner(clocked_design);
+  const std::uint64_t first = runner.probe({"top.q", "nothing", "top.d"});
+  REQUIRE(first != 0);
+  Snapshot s = paused(runner);
+  CHECK(s.probe_set == first);
+  REQUIRE(s.probes.size() == 3);
+  CHECK(s.probes[0] == Value(8, 0));
+  CHECK(s.probes[1].width() == 0);
+  CHECK(s.probes[2] == Value(8, 5));
+  runner.step_cycles(1);
+  CHECK(paused(runner).probes[0] == Value(8, 5));
+  runner.reset();
+  s = paused(runner);
+  CHECK(s.probe_set == first);
+  CHECK(s.probes[0] == Value(8, 0));
+  const std::uint64_t second = runner.probe({});
+  CHECK(second > first);
+  s = paused(runner);
+  CHECK(s.probe_set == second);
+  CHECK(s.probes.empty());
 }
 
 TEST_CASE("messages of the design are collected, up to a limit") {

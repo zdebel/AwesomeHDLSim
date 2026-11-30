@@ -3,7 +3,7 @@
 A Verilog/VHDL simulator with a Qt GUI. See [PLAN.md](PLAN.md) for the design and phases.
 
 Status: phases 1 (proof of concept, see [docs/phase1-spike.md](docs/phase1-spike.md)),
-2 (simulation engine), 3 (compiler) and 4 (GUI skeleton) are done: projects are built and
+2 (simulation engine), 3 (compiler), 4 (GUI) and 5 (schematic) are done: projects are built and
 simulated with `ahs-run` or in the application `ahs-gui`. Linux only for now.
 
 ## Building (Linux or WSL)
@@ -56,6 +56,23 @@ toolbar; the Signals panel shows the top ports and component outputs. Double-cli
 to go to its source line. The toolchain can also be set under File → Settings.
 
 New projects and adding or removing files rewrite the project file, which drops its comments.
+
+### Schematic
+
+After a build the Schematic tab shows the top module: child instances, operators, registers and
+the wires between them, updated while the simulation runs.
+
+- Green and blue-gray wires are single bits at 1 and 0; buses are thick and labelled with width
+  and value; hover a wire for its name and value. Gray wires have no value: the HDL gave the
+  signal no name, so the simulation does not expose it.
+- Double-click an instance to open it; the path above the drawing leads back. The Design tree
+  of the project panel opens any instance directly.
+- The wheel zooms, dragging the background pans, Fit shows everything.
+- "Show logic" off draws all logic of the module as one block. Modules with more than 600
+  operators and registers are always drawn that way.
+- Blocks can be dragged. Positions are saved per module in `<project>.ahs.layout.json` next to
+  the project; "Reset Layout" forgets those of the module shown. Wires of moved blocks are
+  routed simply and may cross other blocks.
 
 ## Running a simulation
 

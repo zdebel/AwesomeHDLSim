@@ -5,10 +5,14 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QGraphicsItem>
+#include <QGraphicsView>
+#include <QMouseEvent>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTextBlock>
+#include <QToolButton>
 
 #include "app/main_window.h"
 
@@ -230,6 +234,124 @@ class GuiTest : public QObject {
     QVERIFY(window.problems().topLevelItem(0)->text(1).contains("assertion failed"));
     QTRY_VERIFY(window.log().toPlainText().contains("] m: count 4"));
     QTRY_VERIFY(window.simulation().state().state == RunState::Paused);
+  }
+
+  void theSchematicShowsTheHierarchyWithLiveValues() {
+    if (!AHS_GUI_HDL_TESTS) QSKIP("needs the HDL toolchain");
+    const QString dir = QStringLiteral(WORK_DIR "/deep");
+    for (const char* file : {"counter.sv", "deep_top.sv"})
+      write(dir + "/" + file, read(QStringLiteral(HDL_DIR "/") + file));
+    write(dir + "/deep.ahs.json", R"({"top": "deep_top",
+      "sources": [{"path": "counter.sv"}, {"path": "deep_top.sv"}],
+      "board": {
+        "components": [
+          {"id": "clk0", "type": "clock", "params": {"freq_hz": 50000000}},
+          {"id": "rst0", "type": "reset", "params": {"duration": "50ns"}}],
+        "wires": [{"from": "clk0.out", "to": "deep_top.clk"},
+                  {"from": "rst0.out", "to": "deep_top.rst"}]}})");
+    const QString layoutFile = dir + "/deep.ahs.layout.json";
+    MainWindow window;
+    window.resize(1400, 900);
+    window.show();
+    QVERIFY(window.open_project(dir + "/deep.ahs.json"));
+    SchematicPanel& schematic = window.schematic();
+    SimulationController& sim = window.simulation();
+    QSignalSpy finished(&window.builder(), &BuildController::finished);
+    window.build();
+    QVERIFY(finished.wait(kBuildTimeout));
+    QVERIFY2(sim.loaded(), qPrintable(window.log().toPlainText()));
+
+    // --- The top level, with values. ---
+    QCOMPARE(schematic.instance_path(), QStringLiteral("deep_top"));
+    QVERIFY(schematic.node_item("u_x"));
+    QVERIFY(schematic.node_item("u_y"));
+    QVERIFY(schematic.node_item("clk"));
+    sim.step_cycles(7);  // reset is released before the third rising edge
+    QTRY_COMPARE(schematic.net_value("u_x", "low"), QStringLiteral("0x5"));
+    QCOMPARE(schematic.net_value("clk"), QStringLiteral("1"));
+    const QByteArray shot = qgetenv("AHS_GUI_SCREENSHOT");
+    auto grab = [&](const char* suffix) {
+      if (shot.isEmpty()) return;
+      QTest::qWait(150);
+      QString name = QString::fromLocal8Bit(shot);
+      name.replace(".png", QString::fromLatin1(suffix) + ".png");
+      QVERIFY(window.grab().save(name));
+    };
+    schematic.fit();
+    grab("-top");
+
+    // --- Down two levels and back through the breadcrumb. ---
+    schematic.open_node("u_y");
+    QCOMPARE(schematic.instance_path(), QStringLiteral("deep_top.u_y"));
+    QTRY_COMPARE(schematic.net_value("u_c", "q"), QStringLiteral("0x5"));
+    grab("-mid");
+    schematic.open_node("u_c");
+    QCOMPARE(schematic.instance_path(), QStringLiteral("deep_top.u_y.u_c"));
+    QTRY_COMPARE(schematic.net_value("clk"), QStringLiteral("1"));
+    grab("-leaf");
+    sim.step_edges(1);
+    QTRY_COMPARE(schematic.net_value("clk"), QStringLiteral("0"));
+    schematic.open_node("nothing");
+    QCOMPARE(schematic.instance_path(), QStringLiteral("deep_top.u_y.u_c"));
+    const auto crumbs = schematic.findChildren<QToolButton*>("breadcrumb");
+    QToolButton* top = nullptr;
+    for (QToolButton* b : crumbs)
+      if (b->text() == "deep_top" && b->isVisible()) top = b;
+    QVERIFY(top);
+    top->click();
+    QTRY_COMPARE(schematic.instance_path(), QStringLiteral("deep_top"));
+    schematic.show_instance("deep_top.u_x.u_c");
+    QCOMPARE(schematic.instance_path(), QStringLiteral("deep_top.u_x.u_c"));
+    schematic.show_instance("deep_top");
+
+    // --- Logic as one block. ---
+    const int detailed = schematic.node_names().size();
+    schematic.set_show_logic(false);
+    QVERIFY(schematic.node_names().size() < detailed);
+    QVERIFY(schematic.node_item("logic"));
+    QTRY_COMPARE(schematic.net_value("u_x", "low"), QStringLiteral("0x5"));
+    grab("-collapsed");
+    schematic.set_show_logic(true);
+
+    // --- The GUI stays responsive while values change. ---
+    {
+      Heartbeat heartbeat;
+      sim.run();
+      QTRY_VERIFY_WITH_TIMEOUT(sim.state().cycles > 300000, 60000);
+      QVERIFY2(heartbeat.longest() < kLongestPause,
+               qPrintable(QString::number(heartbeat.longest())));
+      sim.pause();
+      QTRY_VERIFY(sim.state().state == RunState::Paused);
+    }
+
+    // --- A block dragged with the mouse stays there, also after rebuilding. ---
+    QVERIFY(!QFile::exists(layoutFile));
+    schematic.fit();
+    QGraphicsItem* block = schematic.node_item("u_x");
+    const QPointF before = block->pos();
+    QGraphicsView* view = schematic.view();
+    const QPoint grabbed = view->mapFromScene(block->sceneBoundingRect().center());
+    QTest::mousePress(view->viewport(), Qt::LeftButton, {}, grabbed);
+    for (int step = 1; step <= 4; ++step) {
+      const QPoint at = grabbed + QPoint(15 * step, 20 * step);
+      QMouseEvent move(QEvent::MouseMove, at, view->viewport()->mapToGlobal(at), Qt::NoButton,
+                       Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(view->viewport(), &move);
+    }
+    QTest::mouseRelease(view->viewport(), Qt::LeftButton, {}, grabbed + QPoint(60, 80));
+    const QPointF after = block->pos();
+    QVERIFY(after != before);
+    QVERIFY(QFile::exists(layoutFile));
+    finished.clear();
+    window.build();
+    QVERIFY(finished.wait(kBuildTimeout));
+    QVERIFY(schematic.node_item("u_x"));
+    QVERIFY((schematic.node_item("u_x")->pos() - after).manhattanLength() < 2);
+    schematic.reset_positions();
+    QVERIFY((schematic.node_item("u_x")->pos() - before).manhattanLength() < 2);
+
+    QVERIFY(window.close_project());
+    QCOMPARE(schematic.instance_path(), QString());
   }
 
   void buildRunStepAndFixAnError() {

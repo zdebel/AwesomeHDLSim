@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
 
 #include "awesomehdlsim/error.h"
 #include "awesomehdlsim/project.h"
@@ -116,6 +117,10 @@ bool SimulationRunner::step_edges(std::uint64_t count) { return send(StepEdges{c
 bool SimulationRunner::step_time(Time duration) { return send(StepTime{duration}); }
 bool SimulationRunner::reset() { return send(Reset{}); }
 bool SimulationRunner::set_speed(double ratio) { return send(SetSpeed{ratio}); }
+std::uint64_t SimulationRunner::probe(std::vector<std::string> paths) {
+  if (!send(Probe{std::move(paths), probes_sent_ + 1})) return 0;
+  return ++probes_sent_;
+}
 
 void SimulationRunner::rebase_pacing() {
   pace_wall_ = rate_wall_ = Clock::now();
@@ -134,7 +139,33 @@ void SimulationRunner::fail(const std::string& message) {
   target_.reset();
 }
 
+void SimulationRunner::resolve_probes() {
+  probed_.assign(probe_paths_.size(), std::nullopt);
+  probe_instances_.clear();
+  if (probe_paths_.empty()) return;
+  if (session_.all.empty())
+    for (Signal& s : session_.simulator->signals()) {
+      std::string path = s.path;
+      session_.all.emplace(std::move(path), std::move(s));
+    }
+  std::set<InstanceId> refresh;
+  for (std::size_t i = 0; i < probe_paths_.size(); ++i) {
+    const auto it = session_.all.find(probe_paths_[i]);
+    if (it == session_.all.end()) continue;
+    probed_[i] = it->second;
+    // Ports and external nets are always current; internal signals may not be.
+    if (!it->second.is_port && !it->second.source) refresh.insert(it->second.instance);
+  }
+  probe_instances_.assign(refresh.begin(), refresh.end());
+}
+
 void SimulationRunner::apply(const Command& command) {
+  if (const auto* probe = std::get_if<Probe>(&command)) {
+    probe_paths_ = probe->paths;
+    probe_set_ = probe->id;
+    resolve_probes();
+    return;
+  }
   if (std::holds_alternative<Reset>(command)) {
     state_ = RunState::Paused;
     message_.clear();
@@ -142,6 +173,7 @@ void SimulationRunner::apply(const Command& command) {
     cycles_per_second_ = time_per_second_ = 0;
     try {
       session_ = make_session();
+      resolve_probes();
     } catch (const std::exception& e) {
       fail(e.what());
     }
@@ -254,6 +286,11 @@ void SimulationRunner::publish() {
   s.values.clear();
   // After a failure signals may be inconsistent, but they are still readable.
   for (const Signal& signal : session_.watched) s.values.push_back(sim.read(signal));
+  s.probe_set = probe_set_;
+  s.probes.clear();
+  for (InstanceId id : probe_instances_) sim.refresh(id);
+  for (const std::optional<Signal>& signal : probed_)
+    s.probes.push_back(signal ? sim.read(*signal) : Value());
   s.message = message_;
   s.commands = commands_done_;
   snapshots_.publish();
@@ -263,8 +300,8 @@ void SimulationRunner::thread_main(std::stop_token stop) {
   auto published = Clock::now();
   while (!stop.stop_requested()) {
     bool changed = false;
-    while (std::optional<Command> command = commands_.pop()) {
-      apply(*command);
+    for (Command command; commands_.pop(command);) {
+      apply(command);
       ++commands_done_;
       changed = true;
     }

@@ -15,6 +15,7 @@ void SimulationController::load(SessionFactory factory) {
   unload();
   runner_ = std::make_unique<SimulationRunner>(std::move(factory));
   runner_->set_speed(speed_);
+  probe_set_ = runner_->probe(probes_);
   state_ = runner_->snapshot();
   timer_.start();
   Q_EMIT loaded_changed();
@@ -26,6 +27,7 @@ void SimulationController::unload() {
   timer_.stop();
   runner_.reset();
   state_ = Snapshot();
+  probe_set_ = 0;
   Q_EMIT loaded_changed();
   Q_EMIT updated();
 }
@@ -38,7 +40,7 @@ void SimulationController::poll() {
   if (messages.dropped) Q_EMIT messages_dropped(messages.dropped);
   if (s.state == state_.state && s.time == state_.time && s.commands == state_.commands &&
       s.message == state_.message && s.cycles_per_second == state_.cycles_per_second &&
-      s.values == state_.values)
+      s.values == state_.values && s.probe_set == state_.probe_set && s.probes == state_.probes)
     return;
   state_ = s;
   Q_EMIT updated();
@@ -61,6 +63,11 @@ void SimulationController::step_time(Time duration) {
 }
 void SimulationController::reset() {
   if (runner_) runner_->reset();
+}
+std::uint64_t SimulationController::set_probes(std::vector<std::string> paths) {
+  probes_ = std::move(paths);
+  probe_set_ = runner_ ? runner_->probe(probes_) : 0;
+  return probe_set_;
 }
 void SimulationController::set_speed(double ratio) {
   speed_ = ratio;

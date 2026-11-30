@@ -39,6 +39,7 @@ class ProjectPanel : public QTreeWidget {
  Q_SIGNALS:
   void open_requested(const QString& file);
   void remove_requested(const QString& file);
+  void instance_requested(const QString& path);  // "top.u_a"
   void selected(const ahs::gui::Properties& properties);
 
  private:

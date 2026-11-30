@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -55,6 +56,10 @@ struct Snapshot {
   double cycles_per_second = 0;   // of wall clock time, while running
   double time_per_second = 0;     // simulated seconds per wall clock second
   std::vector<Value> values;      // in the order of SimulationRunner::signals()
+  // The values asked for with probe(): which request, and one value per path, of
+  // width 0 where there is no such signal.
+  std::uint64_t probe_set = 0;
+  std::vector<Value> probes;
   std::string message;            // why the state is Failed, or why it paused
   std::uint64_t commands = 0;     // commands processed so far
 };
@@ -84,6 +89,9 @@ class SimulationRunner {
   bool reset();
   // Simulated seconds per wall clock second; 0 runs as fast as possible.
   bool set_speed(double ratio);
+  // Reports further signals in every snapshot, replacing the previous request.
+  // Returns the number Snapshot::probe_set will carry, or 0 if the queue is full.
+  std::uint64_t probe(std::vector<std::string> paths);
   // Commands accepted so far; compare with Snapshot::commands.
   std::uint64_t commands_sent() const { return sent_; }
 
@@ -116,19 +124,26 @@ class SimulationRunner {
   struct SetSpeed {
     double ratio;
   };
-  using Command = std::variant<Run, Pause, StepCycles, StepEdges, StepTime, Reset, SetSpeed>;
+  struct Probe {
+    std::vector<std::string> paths;
+    std::uint64_t id = 0;
+  };
+  using Command =
+      std::variant<Run, Pause, StepCycles, StepEdges, StepTime, Reset, SetSpeed, Probe>;
   using Clock = std::chrono::steady_clock;
 
   struct Session {
     std::unique_ptr<Simulator> simulator;
     SessionInfo info;
     std::vector<Signal> watched;
+    std::map<std::string, Signal> all;  // filled when first probed
   };
 
   Session make_session();
   bool send(Command command);
   void thread_main(std::stop_token stop);
   void apply(const Command& command);
+  void resolve_probes();
   void advance();
   void rebase_pacing();
   void fail(const std::string& message);
@@ -155,8 +170,13 @@ class SimulationRunner {
   std::uint64_t cycles_at(Time time) const;
   double cycles_per_second_ = 0, time_per_second_ = 0;
   std::uint64_t commands_done_ = 0;
+  std::vector<std::string> probe_paths_;
+  std::uint64_t probe_set_ = 0;
+  std::vector<std::optional<Signal>> probed_;
+  std::vector<InstanceId> probe_instances_;  // to refresh before reading
 
   std::uint64_t sent_ = 0;  // command thread only
+  std::uint64_t probes_sent_ = 0;
   SpscQueue<Command, 256> commands_;
   std::counting_semaphore<> wake_{0};
   TripleBuffer<Snapshot> snapshots_;

@@ -18,6 +18,7 @@ constexpr int kKindRole = Qt::UserRole;
 constexpr int kPathRole = Qt::UserRole + 1;    // file of a source or library
 constexpr int kIndexRole = Qt::UserRole + 2;   // component index
 constexpr int kModuleRole = Qt::UserRole + 3;  // module of an instance
+constexpr int kInstanceRole = Qt::UserRole + 4;  // hierarchical path of an instance
 // Deeper hierarchies are shown only as far as this.
 constexpr int kDepthLimit = 64;
 
@@ -69,6 +70,8 @@ ProjectPanel::ProjectPanel(QWidget* parent) : QTreeWidget(parent) {
     const int kind = item->data(0, kKindRole).toInt();
     if (kind == kSource || kind == kProjectFile)
       Q_EMIT open_requested(item->data(0, kPathRole).toString());
+    if (kind == kInstance)
+      Q_EMIT instance_requested(item->data(0, kInstanceRole).toString());
   });
   connect(this, &QTreeWidget::currentItemChanged, this,
           [this](QTreeWidgetItem* item) { Q_EMIT selected(describe(item)); });
@@ -138,6 +141,8 @@ void ProjectPanel::add_instance(QTreeWidgetItem* parent, const Design& design,
   item->setData(0, kKindRole, kInstance);
   item->setData(0, kPathRole, qs(entry.library));
   item->setData(0, kModuleRole, qs(base));
+  const QString above = parent->data(0, kInstanceRole).toString();
+  item->setData(0, kInstanceRole, above.isEmpty() ? name : above + "." + name);
   if (depth >= kDepthLimit) return;
   for (const DesignModule::Child& child : entry.children)
     add_instance(item, design, qs(child.instance), child.module, depth + 1);

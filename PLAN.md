@@ -49,7 +49,7 @@ A programmable-logic simulator in which:
                                              │                  │
                     ┌──────────────┐  ┌──────▼───────┐   ┌──────▼───────┐
                     │  Components  │  │Schematic view│   │  Simulation  │
-                    │clock,LED,RAM │  │  OGDF + Qt   │   │    engine    │
+                    │clock,LED,RAM │  │  layout + Qt │   │    engine    │
                     └──────┬───────┘  └──────┬───────┘   │eval/commit,  │
                            │                 │           │time, events  │
                            │                 │           └──────┬───────┘
@@ -72,7 +72,7 @@ A programmable-logic simulator in which:
 | Intermediate representation | **RTLIL (Yosys)** | one representation for both languages; both the C++ code and the schematic netlist are generated from it |
 | C++ generation | **CXXRTL** (`write_cxxrtl`) | one C++ class per module, `eval()`/`commit()` semantics, blackboxes with a `create(name, parameters, attributes)` factory, introspection of signals and memories (`debug_items` / `debug_scopes`) |
 | Module boundary | **one `.so` per (module, parameter set)** + a stable **C ABI** | many instances = many `create()` calls; no C++ ABI issues between compilers |
-| Schematic | **Yosys netlist JSON (`write_json`, not flattened)** → **OGDF** (layout) → **QGraphicsScene** | native C++, layered layout (Sugiyama) + orthogonal edge routing |
+| Schematic | **Yosys netlist JSON (`write_json`, not flattened)** → **own layered layout** (`schematic/`) → **QGraphicsScene** | decided in phase 5 instead of OGDF: ports stay on their sides, wires are orthogonal, no GPL dependency |
 | GUI | **Qt 6 Widgets + QGraphicsView** | mature, fast with thousands of items, easy zoom/selection |
 | Second backend (later) | **Verilator** behind the same interface | faster for large designs; flattens the design, so it fits the "module = library" model less well |
 
@@ -316,11 +316,11 @@ The memory viewer and video output share one mechanism: **memory source** + **vi
 ### 6.2 Hierarchy schematic (read-only, generated)
 
 - `QGraphicsView` / `QGraphicsScene`.
-- Layered layout with **OGDF** (Sugiyama + orthogonal routing). Alternative: Graphviz `dot`.
+- Own layered layout with orthogonal routing (`schematic/`, no Qt): columns by signal flow, crossing reduction, one vertical track per net and channel.
 - **Drill-down**: double-click an instance → its contents; breadcrumb shows the hierarchy path.
 - Buses drawn as thick lines labelled with their width `[7:0]`.
 - **Live**: values on nets, 0/1 coloring, hover → hex/dec value.
-- Manually adjusted positions are saved in the project; layout is recomputed only for changed modules.
+- Manually adjusted positions are saved per module in `<project>.ahs.layout.json` (a file of its own, so that moving a block does not rewrite the project file). Wires of moved blocks are routed directly.
 
 ### 6.3 Board (editable)
 
@@ -354,7 +354,7 @@ A single `project.ahs.json` (or TOML) + a `.cache/` directory:
     ]
   },
   "memory_views": [ /* descriptors from section 5.3 */ ],
-  "layout": { /* positions of schematic and board items */ }
+  "layout": { /* positions of board items; schematic positions: see 6.2 */ }
 }
 ```
 
@@ -385,6 +385,7 @@ AwesomeHDLSim/
       value.h              # multi-bit value representation
   core/                    # libahs_core: loader, nets, scheduler, time, VCD (no Qt)
   compiler/                # Yosys/GHDL driver, ABI wrapper generator, cache, Ninja
+  schematic/               # netlist -> graph -> layout (no Qt)
   components/              # built-in components (sim part + Qt widgets)
     clock/ button/ led/ sevenseg/ rom/ memview/ video_fb/ video_vga/ uart/
   gui/                     # Qt application
@@ -395,7 +396,6 @@ AwesomeHDLSim/
     unit/                  # core/compiler unit tests
     golden/                # golden VCD files for regression tests
   docs/
-  third_party/             # OGDF etc. (or via vcpkg/conan/FetchContent)
 ```
 
 ### 8.1 Technical conventions
@@ -481,12 +481,14 @@ Goal: validate the whole concept before writing production code.
 
 ### Phase 5 — Schematic (3–4 weeks)
 
-- [ ] Netlist JSON import → graph model (modules, ports, instances, nets, buses).
-- [ ] OGDF integration: layered layout + orthogonal routing.
-- [ ] Rendering in `QGraphicsScene`: blocks, ports, wires, buses with widths.
-- [ ] Drill-down + breadcrumb.
-- [ ] Live values (coloring, hover).
-- [ ] Persist manual layout adjustments.
+- [x] Netlist JSON import → graph model (modules, ports, instances, nets, buses).
+- [x] Layered layout + orthogonal routing (own implementation instead of OGDF).
+- [x] Rendering in `QGraphicsScene`: blocks, ports, wires, buses with widths.
+- [x] Drill-down + breadcrumb.
+- [x] Live values (coloring, hover).
+- [x] Persist manual layout adjustments.
+
+**Status**: done on 2026-11-30. Open: values of signals the HDL does not name; routing around other blocks for manually moved ones; incremental layout.
 
 **Acceptance criteria**: the schematic of a design with ≥ 3 hierarchy levels is readable; drilling into instances works; values update during simulation without hurting GUI smoothness.
 
@@ -557,6 +559,5 @@ Suggested first prompts:
 - `write_cxxrtl` documentation (blackboxes, `create()`, parameters): https://yosyshq.readthedocs.io/projects/yosys/en/latest/cmd/write_cxxrtl.html
 - CXXRTL runtime (headers, C API, VCD): `backends/cxxrtl/runtime` in the Yosys repository — https://github.com/YosysHQ/yosys
 - OSS CAD Suite (toolchain bundle): https://github.com/YosysHQ/oss-cad-suite-build
-- OGDF (graph layout): https://ogdf.uos.de/
 - Verilator (optional backend): https://verilator.org/
 - GTKWave / Surfer (waveform viewers): https://gtkwave.sourceforge.net/ , https://surfer-project.org/

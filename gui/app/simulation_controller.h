@@ -31,6 +31,10 @@ class SimulationController : public QObject {
   void reset();
   // Kept across load().
   void set_speed(double ratio);
+  // The signals whose values state().probes carries once state().probe_set is
+  // the returned number. Returns 0 while nothing is loaded; kept across load().
+  std::uint64_t set_probes(std::vector<std::string> paths);
+  std::uint64_t probe_set() const { return probe_set_; }
 
  Q_SIGNALS:
   void loaded_changed();
@@ -44,6 +48,8 @@ class SimulationController : public QObject {
   std::unique_ptr<SimulationRunner> runner_;
   Snapshot state_;
   double speed_ = 0;
+  std::vector<std::string> probes_;
+  std::uint64_t probe_set_ = 0;
   QTimer timer_;
 };
 
