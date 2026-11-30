@@ -1,0 +1,15 @@
+{
+  "name": "race_flat",
+  "top": "race_top",
+  "sources": [
+    {
+      "path": "../../hdl/clkbuf.sv"
+    },
+    {
+      "path": "../../hdl/race_top.sv"
+    }
+  ],
+  "fused": [
+    "race_top"
+  ]
+}

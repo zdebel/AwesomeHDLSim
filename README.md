@@ -2,13 +2,13 @@
 
 A Verilog/VHDL simulator with a Qt GUI. See [PLAN.md](PLAN.md) for the design and phases.
 
-Status: phases 1 (proof of concept, see [docs/phase1-spike.md](docs/phase1-spike.md)) and
-2 (simulation engine and `ahs-run`) are done. Building module libraries from a project file
-is phase 3; until then the CMake scripts of the tests do it.
+Status: phases 1 (proof of concept, see [docs/phase1-spike.md](docs/phase1-spike.md)),
+2 (simulation engine) and 3 (compiler) are done: `ahs-run` builds a project and simulates it.
+There is no GUI yet. Linux only for now.
 
 ## Building (Linux or WSL)
 
-Requirements: a C++20 compiler, CMake 3.24 or newer, Ninja, and for the spike
+Requirements: a C++20 compiler, CMake 3.24 or newer, Ninja, and for simulating HDL
 [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) release `2026-11-30`.
 
 `scripts/build.sh` expects this layout (override with `AHS_TOOLS`):
@@ -40,14 +40,17 @@ configure time.
 ## Running a simulation
 
 ```sh
-build/cli/ahs-run tests/e2e/projects/hier.ahs.json \
-    --design build/tests/e2e/designs/hier/design.json \
+export AHS_NINJA=~/tools/venv/bin/ninja     # only if ninja is not on the PATH
+build/cli/ahs-run tests/e2e/projects/hier.ahs.json --build --cache build/demo \
     --time 1us --vcd out.vcd
 ```
 
+`--build` compiles the project's sources; leave it out to simulate the last build again.
 `--list-signals` shows what can be recorded; select signals with `--trace 'hier_top.u_a.*'`.
-The board of a project can currently use the `clock` (`freq_hz`, `duty`, `phase`) and
-`reset` (`duration`, `active_low`) components. Times are written like `"50ns"`.
 
-The design manifest and netlist format is described in
-[core/include/awesomehdlsim/design.h](core/include/awesomehdlsim/design.h).
+`ahs-run` finds the toolchain through `--toolchain` or `AHS_OSS_CAD_ROOT` (default
+`~/tools/oss-cad-suite`), the C++ compiler through `CXX` (default `c++`). It compiles
+modules against headers in this source tree.
+
+The project file is described in [docs/project-file.md](docs/project-file.md). The board
+can currently use the `clock` and `reset` components.

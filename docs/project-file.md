@@ -1,0 +1,69 @@
+# Project file (`*.ahs.json`)
+
+JSON; `//` comments are allowed. Relative paths start at the project file's directory.
+
+```jsonc
+{
+  "name": "demo",
+  "top": "top",                          // module or VHDL entity
+
+  // --- read by the compiler ---
+  "sources": [
+    { "path": "rtl/top.sv" },            // "lang": "sv" | "verilog" | "vhdl", else by extension
+    { "path": "rtl/pkg.vhd", "library": "parts", "std": "08" },
+    { "path": "rtl/uart.vhd" }           // VHDL files in analysis order
+  ],
+  "include_dirs": ["include"],
+  "defines": { "FAST": true },
+  "parameters": { "WIDTH": 12 },         // parameters or generics of the top module
+  "fused": ["top.cpu"],                  // subtrees flattened into one library
+  "vhdl_units": [                        // VHDL entities that Verilog instantiates
+    { "entity": "uart" },
+    { "entity": "uart", "name": "uart_fast", "generics": { "DIVIDER": 4 } }
+  ],
+  "dependencies": ["data/table.bin"],    // extra files whose change must trigger a rebuild
+
+  // --- read by the engine ---
+  "board": {
+    "components": [
+      { "id": "clk0", "type": "clock", "params": { "freq_hz": 50000000, "duty": 0.5, "phase": "0ns" } },
+      { "id": "rst0", "type": "reset", "params": { "duration": "100ns", "active_low": false } }
+    ],
+    "wires": [
+      { "from": "clk0.out", "to": "top.clk" }
+    ]
+  },
+  "trace": ["top.*"]                     // default signals for ahs-run --vcd
+}
+```
+
+## Mixing languages
+
+- The top may be Verilog/SystemVerilog with VHDL entities below it, or VHDL with VHDL only.
+  A VHDL top with Verilog children is not supported.
+- Without `vhdl_units`, every entity whose name appears in the Verilog code is made available
+  under its declared name.
+- Verilog cannot override VHDL generics. Give each set of generics its own `name` in
+  `vhdl_units` and instantiate that name.
+
+## Limits
+
+- Hierarchical references into another module (`u_sub.signal`) are rejected: modules are
+  compiled separately.
+- `inout` ports and tri-state logic are not supported.
+- Names of source files must not contain spaces or other special characters; directory
+  names may.
+- `fused` names instances, but the flattening applies to their module. Where one module
+  serves several instances (VHDL), all of them are flattened.
+
+## Build cache
+
+`ahs-run --build` writes to `.cache/` next to the project (change with `--cache`). A build
+with unchanged inputs runs no tool. Otherwise the design is elaborated again and only the
+modules whose generated code changed are compiled.
+
+Inputs are the sources, every existing file named by a string literal in them (includes,
+`$readmemh` files, VHDL file names), and `dependencies`. A file whose name is assembled at
+elaboration time must be listed in `dependencies`.
+
+Old libraries are never removed; delete the directory to reclaim space.

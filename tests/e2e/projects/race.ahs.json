@@ -1,0 +1,12 @@
+{
+  "name": "race",
+  "top": "race_top",
+  "sources": [
+    {
+      "path": "../../hdl/clkbuf.sv"
+    },
+    {
+      "path": "../../hdl/race_top.sv"
+    }
+  ]
+}

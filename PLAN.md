@@ -362,24 +362,13 @@ A single `project.ahs.json` (or TOML) + a `.cache/` directory:
 
 ## 7. Build pipeline (`compiler/`)
 
-1. **Change detection**: hash of files and parameters → list of modules to rebuild.
-2. **Yosys script** (generated), roughly:
-   ```
-   plugin -i slang
-   plugin -i ghdl
-   read_slang <.sv/.v files> --top <top>
-   ghdl --std=08 <.vhd files> -e <entity>
-   hierarchy -top <top>
-   proc; opt_clean
-   write_json build/netlist.json          # for the schematic (not flattened)
-   # for each module/specialization: mark children as blackboxes
-   write_cxxrtl -header build/<mod>_<hash>.cc
-   ```
-   (Exact `read_slang` / `ghdl` flags to be worked out in phase 1 — they depend on plugin versions.)
-3. **ABI wrapper generator** for each module (maps CXXRTL ports → `ahs_module_vtable`, implements `create()` for child blackboxes).
-4. **Build**: generated Ninja file + g++/clang `-O2 -shared -fPIC -I<yosys>/backends/cxxrtl/runtime`, in parallel, in the background, with a progress bar.
-5. **Error mapping**: parse Yosys / slang / GHDL messages → (file, line, column, message) for the GUI.
-6. **Hot reload**: stop simulation → `dlclose`/`dlopen` changed `.so` files → rebuild the instance graph → reset. (State transfer across reloads — later.)
+1. **Change detection**: hash of sources, the files they name, settings and toolchain. Unchanged → nothing runs.
+2. **Elaboration** (one Yosys run): `ghdl` for VHDL (each unit in its own design, then merged), `read_slang --keep-hierarchy`, `hierarchy`, `proc`; writes RTLIL and the unflattened netlist JSON.
+3. **Code generation** (one Yosys run), per module: flatten if fused, cut out children (`expose -evert`), strip source attributes, renumber private names, `write_cxxrtl`. Equal modules produce equal bytes.
+4. **ABI wrapper** generated from the module's port list.
+5. **Compilation**: libraries named by the hash of their code; Ninja builds the missing ones.
+6. **Diagnostics**: slang JSON, GHDL, Yosys and C++ compiler messages → (file, line, column, message).
+7. **Publish** netlist and manifest only on success. **Hot reload** (later): stop simulation → load changed libraries → rebuild the instance graph → reset.
 
 ---
 
@@ -461,17 +450,19 @@ Goal: validate the whole concept before writing production code.
 
 ### Phase 3 — Compiler (2–3 weeks)
 
-- [ ] Project file parser.
-- [ ] Yosys script generator (Verilog/SV and VHDL, mixed-language designs).
-- [ ] Parameter specialization: find unique parameter sets across the hierarchy (`read_slang --keep-hierarchy` yields one module per instance without parameter values: deduplicate them).
-- [ ] VHDL generics set from a SystemVerilog instantiation (not supported by `read_slang`).
-- [ ] Cut child instances out of each parent module (`expose -evert`).
-- [ ] ABI wrapper generator (emits the form used by `compiler/runtime/include/awesomehdlsim/cxxrtl_wrapper.h`).
-- [ ] Write the netlist and design manifest that the engine loads (`core/include/awesomehdlsim/design.h`); replaces `cmake/AhsHdl.cmake` and the hand-written test wrappers.
-- [ ] Cache (`.cache/`) with hash keys; rebuild only changed modules.
-- [ ] Ninja generator + background C++ compilation, progress reporting.
-- [ ] Parse Yosys/slang/GHDL/C++ compiler errors → structured (file, line, message).
-- [ ] `fused` mode for subtrees.
+- [x] Project file parser (`docs/project-file.md`).
+- [x] Yosys script generator (Verilog/SV and VHDL, mixed-language designs). VHDL top with Verilog children is not supported.
+- [x] Parameter specialization: every instance is generated, and equal generated code is compiled once. The ABI's `param_signature` stays empty (see below).
+- [x] VHDL generics set for Verilog instantiations: declared as named `vhdl_units` in the project.
+- [x] Cut child instances out of each parent module (`expose -evert`).
+- [x] ABI wrapper generator.
+- [x] Write the netlist and design manifest that the engine loads.
+- [x] Cache (`.cache/`) with hash keys; rebuild only changed modules.
+- [x] Ninja generator + C++ compilation, progress reporting, cancellation. `build()` is synchronous: the GUI runs it in a worker thread.
+- [x] Parse Yosys/slang/GHDL/C++ compiler errors → structured (file, line, message).
+- [x] `fused` mode for subtrees.
+
+**Status**: done on 2026-11-30. Open for later phases: parameter values of module instances (for the UI; `read_slang --keep-hierarchy` does not record them), pruning of the cache.
 
 **Acceptance criteria**: `ahs-run --build` builds a mixed SV+VHDL design from scratch; a rebuild with no changes takes < 1 s; changing one file rebuilds only dependent modules; a syntax error points to the correct line.
 
@@ -539,8 +530,8 @@ Goal: validate the whole concept before writing production code.
 4. **CXXRTL API stability** (`debug_items`, `debug_scopes`) — own abstraction layer + pinned Yosys version (OSS CAD Suite 2026-11-30).
 5. **C++ compiler at runtime** — requires g++/clang on the user's machine; on Windows consider bundling clang/MinGW with the installer.
 6. ~~**Time resolution**~~ — femtoseconds (see 4.1).
-7. **Memory initialization** — `initial` loops and external writes through debug items work (phase 1); `$readmemh` still to be tested.
-8. **`read_slang --keep-hierarchy` is marked experimental** ("may crash") and the design depends on it.
+7. ~~**Memory initialization**~~ — `initial` loops, `$readmemh` and external writes through debug items work.
+8. **`read_slang --keep-hierarchy` is marked experimental** ("may crash") and the design depends on it. It also rejects hierarchical references across modules.
 9. **Glitches during the settle loop** on gated clocks that cross modules — confirmed, see 4.2; pinned by a test in `tests/e2e`.
 
 ---

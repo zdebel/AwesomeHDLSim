@@ -1,0 +1,12 @@
+{
+  "name": "pipe",
+  "top": "pipe_top",
+  "sources": [
+    {
+      "path": "../../hdl/stage.sv"
+    },
+    {
+      "path": "../../hdl/pipe_top.sv"
+    }
+  ]
+}

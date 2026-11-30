@@ -89,31 +89,31 @@ void compare_with_flat(const std::string& name, std::size_t instances,
 
 }  // namespace
 
-TEST_CASE("two counters of different width") {
+TEST_CASE("two counters of different width", "[designs]") {
   compare_with_flat("hier", 3, {{"rst", 0}}, {"q_a", "q_b"});
 }
 
-TEST_CASE("combinational paths through two children") {
+TEST_CASE("combinational paths through two children", "[designs]") {
   compare_with_flat("comb", 3, {{"a", 0xff}, {"b", 0xff}}, {"out", "out_q"});
 }
 
-TEST_CASE("a clock routed through a child") {
+TEST_CASE("a clock routed through a child", "[designs]") {
   compare_with_flat("race", 2, {{"d", 0xff}}, {"q_a", "q_b"});
 }
 
-TEST_CASE("a pipeline of eight instances") {
+TEST_CASE("a pipeline of eight instances", "[designs]") {
   compare_with_flat("pipe", 9, {{"d", 0xffffffff}}, {"q"});
 }
 
-TEST_CASE("three levels of hierarchy sharing libraries") {
+TEST_CASE("three levels of hierarchy sharing libraries", "[designs]") {
   compare_with_flat("deep", 5, {{"rst", 0}, {"in", 0xf}}, {"mix_x", "mix_y", "total"});
 }
 
-TEST_CASE("a VHDL entity under SystemVerilog") {
+TEST_CASE("a VHDL entity under SystemVerilog", "[designs]") {
   compare_with_flat("mixed", 2, {{"button", 1, 6}}, {"clean"});
 }
 
-TEST_CASE("internal signals are found by hierarchical path") {
+TEST_CASE("internal signals are found by hierarchical path", "[designs]") {
   Loaded d("deep");
   d.set("rst", 0);
   for (int i = 0; i < 5; ++i) d.tick();
@@ -135,7 +135,7 @@ TEST_CASE("internal signals are found by hierarchical path") {
   CHECK(d.sim.read(find("deep_top.u_x.u_c.q")).to_uint64() == 5);
 }
 
-TEST_CASE("memories are listed and can be read and written") {
+TEST_CASE("memories are listed and can be read and written", "[designs]") {
   Loaded d("ram");
   const auto memories = d.sim.memories();
   REQUIRE(memories.size() == 1);
@@ -150,7 +150,7 @@ TEST_CASE("memories are listed and can be read and written") {
   CHECK(d.get("rdata") == 17);
 }
 
-TEST_CASE("a combinational loop through a module boundary is reported") {
+TEST_CASE("a combinational loop through a module boundary is reported", "[designs]") {
   Loaded d("loop");
   d.sim.settle();
   d.set("en", 1);
@@ -163,7 +163,7 @@ TEST_CASE("a combinational loop through a module boundary is reported") {
 // time while signals settle, so reconverging clock paths through different
 // modules can create a pulse that the flattened design does not have. If this
 // test starts failing, the limitation is gone: update the plan.
-TEST_CASE("known limitation: a gated clock through a module can glitch") {
+TEST_CASE("known limitation: a gated clock through a module can glitch", "[designs]") {
   Loaded hier("glitch"), flat("glitch_flat");
   for (int i = 0; i < 10; ++i) {
     hier.tick();

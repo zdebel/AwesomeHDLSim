@@ -1,0 +1,15 @@
+{
+  "name": "mixed_flat",
+  "top": "mixed_top",
+  "sources": [
+    {
+      "path": "../../hdl/debounce.vhd"
+    },
+    {
+      "path": "../../hdl/mixed_top.sv"
+    }
+  ],
+  "fused": [
+    "mixed_top"
+  ]
+}

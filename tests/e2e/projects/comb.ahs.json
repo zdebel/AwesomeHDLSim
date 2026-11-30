@@ -1,0 +1,12 @@
+{
+  "name": "comb",
+  "top": "comb_top",
+  "sources": [
+    {
+      "path": "../../hdl/adder.sv"
+    },
+    {
+      "path": "../../hdl/comb_top.sv"
+    }
+  ]
+}

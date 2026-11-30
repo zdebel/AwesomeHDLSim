@@ -1,0 +1,15 @@
+{
+  "name": "comb_flat",
+  "top": "comb_top",
+  "sources": [
+    {
+      "path": "../../hdl/adder.sv"
+    },
+    {
+      "path": "../../hdl/comb_top.sv"
+    }
+  ],
+  "fused": [
+    "comb_top"
+  ]
+}

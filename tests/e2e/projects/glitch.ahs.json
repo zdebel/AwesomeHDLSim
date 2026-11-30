@@ -1,0 +1,9 @@
+{
+  "name": "glitch",
+  "top": "glitch_top",
+  "sources": [
+    {
+      "path": "../../hdl/glitch_top.sv"
+    }
+  ]
+}

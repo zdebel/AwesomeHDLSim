@@ -1,0 +1,12 @@
+{
+  "name": "deep",
+  "top": "deep_top",
+  "sources": [
+    {
+      "path": "../../hdl/counter.sv"
+    },
+    {
+      "path": "../../hdl/deep_top.sv"
+    }
+  ]
+}

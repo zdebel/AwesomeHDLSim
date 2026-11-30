@@ -1,0 +1,12 @@
+{
+  "name": "glitch_flat",
+  "top": "glitch_top",
+  "sources": [
+    {
+      "path": "../../hdl/glitch_top.sv"
+    }
+  ],
+  "fused": [
+    "glitch_top"
+  ]
+}

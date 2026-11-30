@@ -1,0 +1,15 @@
+{
+  "name": "deep_flat",
+  "top": "deep_top",
+  "sources": [
+    {
+      "path": "../../hdl/counter.sv"
+    },
+    {
+      "path": "../../hdl/deep_top.sv"
+    }
+  ],
+  "fused": [
+    "deep_top"
+  ]
+}

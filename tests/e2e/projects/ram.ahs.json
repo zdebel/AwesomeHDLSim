@@ -1,0 +1,9 @@
+{
+  "name": "ram",
+  "top": "ram",
+  "sources": [
+    {
+      "path": "../../hdl/ram.sv"
+    }
+  ]
+}

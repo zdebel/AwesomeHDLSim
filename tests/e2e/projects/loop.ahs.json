@@ -1,10 +1,27 @@
 {
   "name": "loop",
   "top": "loop_top",
+  "sources": [
+    {
+      "path": "../../hdl/loop_top.sv"
+    }
+  ],
   "board": {
     "components": [
-      { "id": "enable", "type": "reset", "params": { "duration": "50ns", "active_low": true } }
+      {
+        "id": "enable",
+        "type": "reset",
+        "params": {
+          "duration": "50ns",
+          "active_low": true
+        }
+      }
     ],
-    "wires": [{ "from": "enable.out", "to": "loop_top.en" }]
+    "wires": [
+      {
+        "from": "enable.out",
+        "to": "loop_top.en"
+      }
+    ]
   }
 }

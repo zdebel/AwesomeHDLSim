@@ -1,0 +1,15 @@
+{
+  "name": "pipe_flat",
+  "top": "pipe_top",
+  "sources": [
+    {
+      "path": "../../hdl/stage.sv"
+    },
+    {
+      "path": "../../hdl/pipe_top.sv"
+    }
+  ],
+  "fused": [
+    "pipe_top"
+  ]
+}
