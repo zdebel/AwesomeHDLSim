@@ -4,6 +4,7 @@ add_executable(ahs-unit-tests
   test_compiler.cpp
   test_design.cpp
   test_library.cpp
+  test_memory.cpp
   test_runner.cpp
   test_schematic.cpp
   test_simulator.cpp)

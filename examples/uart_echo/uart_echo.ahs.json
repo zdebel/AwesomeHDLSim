@@ -1,0 +1,64 @@
+{
+  "name": "uart_echo",
+  "top": "uart_echo",
+  "sources": [
+    {
+      "path": "uart_echo.sv"
+    }
+  ],
+  "board": {
+    "components": [
+      {
+        "id": "clk0",
+        "type": "clock",
+        "params": {
+          "freq_hz": 1843200
+        }
+      },
+      {
+        "id": "rst0",
+        "type": "reset",
+        "params": {
+          "duration": "2us"
+        }
+      },
+      {
+        "id": "uart0",
+        "type": "uart",
+        "params": {
+          "baud": 115200
+        }
+      },
+      {
+        "id": "led0",
+        "type": "led_bar",
+        "params": {
+          "count": 8,
+          "color": "green"
+        }
+      }
+    ],
+    "wires": [
+      {
+        "from": "clk0.out",
+        "to": "uart_echo.clk"
+      },
+      {
+        "from": "rst0.out",
+        "to": "uart_echo.rst"
+      },
+      {
+        "from": "uart0.tx",
+        "to": "uart_echo.rx"
+      },
+      {
+        "from": "uart_echo.tx",
+        "to": "uart0.rx"
+      },
+      {
+        "from": "uart_echo.last",
+        "to": "led0.in"
+      }
+    ]
+  }
+}

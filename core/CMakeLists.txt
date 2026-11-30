@@ -3,6 +3,8 @@ add_library(ahs_core STATIC
   src/components.cpp
   src/design.cpp
   src/library.cpp
+  src/memory_file.cpp
+  src/memory_view.cpp
   src/project.cpp
   src/runner.cpp
   src/simulator.cpp

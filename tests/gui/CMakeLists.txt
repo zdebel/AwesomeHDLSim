@@ -15,6 +15,7 @@ if(AHS_HDL_TESTS AND EXISTS ${AHS_OSS_CAD_ROOT}/bin/yosys)
 endif()
 target_compile_definitions(ahs-gui-tests PRIVATE
   HDL_DIR="${PROJECT_SOURCE_DIR}/tests/hdl"
+  EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples"
   WORK_DIR="${CMAKE_CURRENT_BINARY_DIR}/work"
   AHS_GUI_HDL_TESTS=$<BOOL:${hdl}>)
 

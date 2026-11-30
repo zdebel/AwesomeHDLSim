@@ -19,7 +19,7 @@
 
 namespace ahs {
 
-inline constexpr std::uint32_t kComponentApiVersion = 1;
+inline constexpr std::uint32_t kComponentApiVersion = 2;
 
 struct ComponentPort {
   std::string name;
@@ -70,6 +70,12 @@ class ParamValues {
 
 // --- Behaviour ---------------------------------------------------------------
 
+// A memory inside the design.
+struct MemoryShape {
+  std::uint32_t width = 0;
+  std::uint32_t depth = 0;
+};
+
 // What the simulation offers a component. Ports are numbered as the component
 // type describes them.
 class ComponentContext {
@@ -84,6 +90,16 @@ class ComponentContext {
   // The span of simulated time a viewer currently perceives as one moment:
   // faster signals look blended. Zero while the simulation stands still.
   virtual Time visual_window() const = 0;
+  // A file named in the project, relative to the project's directory.
+  virtual std::string resolve_path(const std::string& file) const = 0;
+  // A memory of the design by its hierarchical path. Throws if there is none.
+  virtual MemoryShape memory(const std::string& path) const = 0;
+  // Replaces the contents of a memory: depth words of (width + 31) / 32 chunks.
+  // From start(), command() and scheduled actions.
+  virtual void write_memory(const std::string& path,
+                            const std::vector<std::uint32_t>& chunks) = 0;
+  // Text for the user, such as what a terminal receives.
+  virtual void output_text(const std::string& text) = 0;
 
  protected:
   ~ComponentContext() = default;
@@ -93,10 +109,18 @@ class ComponentContext {
 struct ComponentCommand {
   std::string name;
   double value = 0;
+  std::string text = {};
 };
 
 // What a component shows: numbers whose meaning it shares with its view.
 using ComponentState = std::vector<double>;
+
+// A picture a component produces, such as the screen of a video decoder.
+struct ComponentFrame {
+  std::uint64_t serial = 0;  // differs from picture to picture
+  std::uint32_t width = 0, height = 0;
+  std::vector<std::uint32_t> pixels;  // 0xAARRGGBB, row by row
+};
 
 class Component {
  public:
@@ -107,6 +131,8 @@ class Component {
   virtual void input_changed(std::size_t /*port*/) {}
   virtual void command(const ComponentCommand& /*command*/) {}
   virtual void snapshot(ComponentState& /*state*/) {}
+  // The latest complete picture, or null. Read right after snapshot().
+  virtual const ComponentFrame* frame() const { return nullptr; }
 };
 
 // --- The plugin --------------------------------------------------------------

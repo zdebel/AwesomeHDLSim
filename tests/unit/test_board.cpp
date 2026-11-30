@@ -69,8 +69,8 @@ BoardComponent part(const std::string& id, const std::string& type, ParamTexts p
 TEST_CASE("the built-in components are plugins") {
   std::vector<std::string> names;
   for (const ComponentType* t : registry()->types()) names.push_back(t->type);
-  CHECK(names == std::vector<std::string>{"button", "clock", "led_bar", "reset",
-                                          "seven_segment", "switch"});
+  CHECK(names == std::vector<std::string>{"button", "clock", "led_bar", "reset", "rom",
+                                          "seven_segment", "switch", "uart", "vga"});
   ComponentRegistry other;
   CHECK_THROWS_AS(other.load_directory("/nonexistent"), Error);
 }

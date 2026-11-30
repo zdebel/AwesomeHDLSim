@@ -1,0 +1,57 @@
+{
+  "name": "vga_pattern",
+  "top": "vga_pattern",
+  "sources": [
+    {
+      "path": "vga_pattern.sv"
+    }
+  ],
+  "board": {
+    "components": [
+      {
+        "id": "clk0",
+        "type": "clock",
+        "params": {
+          "freq_hz": 25000000
+        }
+      },
+      {
+        "id": "rst0",
+        "type": "reset",
+        "params": {
+          "duration": "200ns"
+        }
+      },
+      {
+        "id": "vga0",
+        "type": "vga",
+        "params": {
+          "timing": "640x480@60",
+          "color_bits": "12"
+        }
+      }
+    ],
+    "wires": [
+      {
+        "from": "clk0.out",
+        "to": "vga_pattern.clk"
+      },
+      {
+        "from": "rst0.out",
+        "to": "vga_pattern.rst"
+      },
+      {
+        "from": "vga_pattern.hsync",
+        "to": "vga0.hsync"
+      },
+      {
+        "from": "vga_pattern.vsync",
+        "to": "vga0.vsync"
+      },
+      {
+        "from": "vga_pattern.rgb",
+        "to": "vga0.rgb"
+      }
+    ]
+  }
+}

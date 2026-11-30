@@ -71,10 +71,13 @@ InstanceId Simulator::add_instance(std::shared_ptr<ModuleLibrary> library, std::
 void Simulator::deliver_message(int kind, const char* text, void* target) {
   const MessageTarget& t = *static_cast<MessageTarget*>(target);
   Simulator& sim = *t.simulator;
-  const Message message{sim.now_, sim.instances_[t.instance].path, kind == AHS_MSG_ASSERTION,
-                        text};
-  if (sim.message_handler_)
-    sim.message_handler_(message);
+  sim.post_message(
+      {sim.now_, sim.instances_[t.instance].path, kind == AHS_MSG_ASSERTION, text, false});
+}
+
+void Simulator::post_message(const Message& message) {
+  if (message_handler_)
+    message_handler_(message);
   else
     std::fprintf(stderr, "%s %s: %s%s\n", format_time(message.time).c_str(),
                  message.instance.c_str(), message.assertion ? "assertion failed " : "",

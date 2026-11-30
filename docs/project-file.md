@@ -35,7 +35,14 @@ JSON; `//` comments are allowed. Relative paths start at the project file's dire
       { "from": "top.leds[7:4]", "to": "led0.in" }      // part of an output
     ]
   },
-  "trace": ["top.*"]                     // default signals for ahs-run --vcd
+  "trace": ["top.*"],                    // default signals for ahs-run --vcd
+
+  // --- written by the GUI ---
+  "memory_views": [
+    { "id": "screen", "source": { "kind": "debug_item", "path": "top.video.vram" },
+      "view": { "type": "image", "base": 0, "width": 320, "height": 240,
+                "stride_words": 320, "pixel_format": "RGB565", "scale": 2 } }
+  ]
 }
 ```
 
@@ -46,6 +53,33 @@ of the top module); widths must match. `name.port[high:low]` or `name.port[bit]`
 Each input bit has at most one driver. The top module cannot be wired to itself on the board.
 Components and their parameters are listed in the README. The GUI keeps the positions of the
 blocks under `"layout": { "board": { ... } }`.
+
+## Memory views
+
+`view.type` is `hex`, `ascii`, `bits`, `numbers`, `image` or `text_mode`. `width` is the number
+of words per row of a table, of pixels per row of an image, or of characters per row of a text
+screen; `height` the rows of an image or screen. Further keys: `signed` (numbers),
+`stride_words` (words from one image row to the next, 0 = packed), `pixel_format` (`1bpp`,
+`RGB332`, `RGB565`, `RGB888`, `palette8`), `msb_first`, `palette` (a list of `"#rrggbb"`, for
+`1bpp` and `palette8`), `scale`, `font` (a memory path or a file), `glyph_width`,
+`glyph_height`.
+
+## Memories and memory files
+
+- Every memory of the design can be viewed and filled, also one the design only writes or only
+  reads.
+- A read at an address beyond the end of a memory gives 0, a write there does nothing.
+
+Memory files (ROM component, fonts) hold one value per word, by their extension:
+
+| Extension | Content |
+|---|---|
+| `.bin` | raw bytes, `(width + 7) / 8` per word, least significant first |
+| `.mif` | Altera memory initialization file |
+| any other | text as for `$readmemh`: hexadecimal words, `@address`, `//` and `/* */` comments; unknown digits (`x`, `z`) read as 0 |
+
+Words the file does not give are 0. A file with more words than the memory, or a value that
+does not fit, is an error.
 
 ## Mixing languages
 

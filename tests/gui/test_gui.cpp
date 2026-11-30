@@ -6,6 +6,8 @@
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QDir>
+#include <QDockWidget>
+#include <QPushButton>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGraphicsItem>
@@ -387,7 +389,7 @@ class GuiTest : public QObject {
     QVERIFY(window.new_project(project));
     window.add_files({dir + "/counter.sv"});
     window.set_top_module("counter");
-    QCOMPARE(board.palette_list()->count(), 6);
+    QCOMPARE(board.palette_list()->count(), 9);
     QSignalSpy finished(&window.builder(), &BuildController::finished);
     window.build();
     QVERIFY(finished.wait(kBuildTimeout));
@@ -544,6 +546,124 @@ class GuiTest : public QObject {
     QCOMPARE(again.board().component_ids(), QStringList({clock, button, display}));
     QCOMPARE(again.board().wire_count(), 3);
     QVERIFY(again.board().block("counter"));  // ports of the last build
+  }
+
+  // Phase 7 in the application: memory views, a VGA monitor and a serial
+  // terminal, on copies of the examples.
+  void memoryVideoAndSerialAreShown() {
+    if (!AHS_GUI_HDL_TESTS) QSKIP("needs the HDL toolchain");
+    auto copy = [](const QString& name, const QStringList& files) {
+      const QString dir = QStringLiteral(WORK_DIR "/") + name;
+      for (const QString& f : files)
+        write(dir + "/" + f, read(QStringLiteral(EXAMPLES_DIR "/") + name + "/" + f));
+      return dir + "/" + name + ".ahs.json";
+    };
+    const QByteArray shot = qgetenv("AHS_GUI_SCREENSHOT");
+    auto grab = [&](QWidget& window, const char* what) {
+      if (shot.isEmpty()) return;
+      QTest::qWait(200);
+      QString name = QString::fromLocal8Bit(shot);
+      name.replace(".png", QStringLiteral("-%1.png").arg(what));
+      QVERIFY(window.grab().save(name));
+    };
+
+    MainWindow window;
+    window.resize(1500, 950);
+    window.show();
+    SimulationController& sim = window.simulation();
+    MemoryPanel& memory = window.memory();
+    auto* tabs = qobject_cast<QTabWidget*>(window.centralWidget());
+    QVERIFY(tabs);
+    QSignalSpy finished(&window.builder(), &BuildController::finished);
+    auto build = [&] {
+      finished.clear();
+      window.build();
+      QVERIFY(finished.wait(kBuildTimeout));
+      QVERIFY2(sim.loaded(), qPrintable(window.log().toPlainText()));
+    };
+
+    // --- A framebuffer: the saved views of the project. ---
+    const QString framebuffer = copy("framebuffer", {"framebuffer.sv", "framebuffer.ahs.json"});
+    QVERIFY(window.open_project(framebuffer));
+    build();
+    tabs->setCurrentWidget(&memory);
+    QCOMPARE(memory.saved_box()->count(), 2);
+    QCOMPARE(memory.saved_box()->currentText(), QStringLiteral("screen"));
+    QCOMPARE(memory.memory_box()->currentText(), QStringLiteral("framebuffer.vram"));
+    sim.step_time(20 * ahs::kMicrosecond);
+    auto pixel = [&](int x, int y) {
+      return memory.image().isNull() ? QRgb(0) : memory.image().pixel(x, y);
+    };
+    QTRY_COMPARE(pixel(0, 0), qRgb(0, 0, 255));  // the diagonal starts blue
+    QCOMPARE(pixel(63, 47), qRgb(0, 0, 0));      // not drawn yet
+    sim.step_time(4 * ahs::kMillisecond);
+    QTRY_COMPARE(pixel(63, 0), qRgb(255, 0, 0));
+    QCOMPARE(memory.image().size(), QSize(64, 48));
+    grab(window, "picture");
+
+    // The same memory as numbers, with what changed highlighted.
+    const auto words = ahs::parse_memory_view(
+        R"({"id":"w","source":{"path":"framebuffer.vram"},"view":{"type":"hex"}})");
+    sim.reset();
+    memory.set_view(words);
+    auto cell = [&](int column) {
+      return memory.model().data(memory.model().index(0, column), Qt::DisplayRole).toString();
+    };
+    QTRY_COMPARE(cell(1), QStringLiteral("00"));
+    QCOMPARE(memory.model().rowCount(), 192);
+    // One pixel per microsecond after the reset: word 8, the first red one, is
+    // written by 14 us.
+    sim.step_time(14 * ahs::kMicrosecond);
+    QTRY_COMPARE(cell(8), QStringLiteral("20"));
+    QVERIFY(memory.model().changed(8));
+    QVERIFY(!memory.model().changed(100));
+    grab(window, "hex");
+
+    // As a text screen: every word a character, the glyphs from a file. Here
+    // glyph 0x20 is a solid block and all others are empty.
+    QByteArray glyphs = "@40 ff ff";
+    write(QFileInfo(framebuffer).path() + "/font.hex", glyphs);
+    memory.set_view(ahs::parse_memory_view(
+        R"({"id":"t","source":{"path":"framebuffer.vram"},"view":{"type":"text_mode",
+            "width":16,"height":2,"font":"font.hex","glyph_height":2}})"));
+    QTRY_COMPARE(memory.image().size(), QSize(128, 4));
+    QCOMPARE(memory.image().pixel(8 * 8, 0), qRgb(0xaa, 0xaa, 0xaa));  // word 8 is 0x20
+    QCOMPARE(memory.image().pixel(0, 0), qRgb(0, 0, 0));
+    memory.set_view(words);
+
+    // --- Saving and deleting a view writes the project file. ---
+    memory.save_as("raw");
+    QTRY_COMPARE(memory.saved_box()->count(), 3);
+    QVERIFY(read(framebuffer).contains("\"raw\""));
+    for (QPushButton* b : memory.findChildren<QPushButton*>())
+      if (b->text() == "Delete View") b->click();
+    QTRY_COMPARE(memory.saved_box()->count(), 2);
+    QVERIFY(!read(framebuffer).contains("\"raw\""));
+
+    // --- A VGA monitor on the board. ---
+    QVERIFY(window.open_project(copy("vga_pattern", {"vga_pattern.sv", "vga_pattern.ahs.json"})));
+    build();
+    tabs->setCurrentWidget(&window.board());
+    sim.step_time(40 * ahs::kMillisecond);
+    QTRY_VERIFY_WITH_TIMEOUT(sim.state().time >= 40 * ahs::kMillisecond, 60000);
+    QTRY_VERIFY(!window.board().state_of("vga0").empty() && window.board().state_of("vga0")[0] >= 1);
+    grab(window, "vga");
+
+    // --- A serial terminal, in both directions. ---
+    QVERIFY(window.open_project(copy("uart_echo", {"uart_echo.sv", "uart_echo.ahs.json"})));
+    build();
+    TerminalPanel& terminal = window.terminal();
+    QCOMPARE(terminal.component_box()->currentText(), QStringLiteral("uart0"));
+    sim.step_time(3 * ahs::kMillisecond);
+    QTRY_COMPARE(terminal.text_of("uart0"), QStringLiteral("Hello from HDL!\n"));
+    terminal.input()->setText("ping");
+    QTest::keyClick(terminal.input(), Qt::Key_Return);
+    sim.step_time(2 * ahs::kMillisecond);
+    QTRY_COMPARE(terminal.text_of("uart0"), QStringLiteral("Hello from HDL!\nping\n"));
+    QVERIFY(!window.log().toPlainText().contains("ping"));
+    for (QWidget* w = terminal.parentWidget(); w; w = w->parentWidget())
+      if (auto* dock = qobject_cast<QDockWidget*>(w)) dock->raise();
+    grab(window, "uart");
   }
 
   void buildRunStepAndFixAnError() {

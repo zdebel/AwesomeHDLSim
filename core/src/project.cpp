@@ -9,6 +9,7 @@ Project load_project(const std::filesystem::path& path) {
   const nlohmann::json j = read_json_file(path);
   try {
     Project project;
+    project.directory = std::filesystem::absolute(path).parent_path();
     project.name = j.value("name", path.stem().string());
     project.top = j.at("top").get<std::string>();
     const nlohmann::json board = j.value("board", nlohmann::json::object());

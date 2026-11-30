@@ -62,9 +62,12 @@ MainWindow::MainWindow(QWidget* parent)
       schematic_(new SchematicPanel),
       editors_(new EditorTabs),
       builder_(new BuildController(this)),
-      simulation_(new SimulationController(this)) {
+      simulation_(new SimulationController(this)),
+      memory_(new MemoryPanel(*simulation_)),
+      terminal_(new TerminalPanel(*simulation_)) {
   views_->addTab(board_, tr("Board"));
   views_->addTab(schematic_, tr("Schematic"));
+  views_->addTab(memory_, tr("Memory"));
   views_->addTab(editors_, tr("Sources"));
   views_->setCurrentWidget(editors_);
   setCentralWidget(views_);
@@ -81,6 +84,17 @@ MainWindow::MainWindow(QWidget* parent)
     board_->show_project(project_);
     load_simulation();
   });
+  connect(memory_, &MemoryPanel::save_requested, this, [this](const QString& view) {
+    edit_memory_views([&](const std::filesystem::path& file) {
+      set_memory_view(file, view.toStdString());
+    });
+  });
+  connect(memory_, &MemoryPanel::remove_requested, this, [this](const QString& id) {
+    edit_memory_views([&](const std::filesystem::path& file) {
+      remove_memory_view(file, id.toStdString());
+    });
+  });
+  connect(memory_, &MemoryPanel::message, this, [this](const QString& t) { say(t); });
   try {
     components_ = ComponentRegistry::load_default();
     board_->set_registry(components_, ComponentRegistry::default_directory());
@@ -140,9 +154,10 @@ MainWindow::MainWindow(QWidget* parent)
   connect(simulation_, &SimulationController::updated, this, [this] {
     signals_->set_values(simulation_->state().values);
     if (simulation_->loaded())
-      board_->set_states(simulation_->runner().components(), simulation_->state().components);
+      board_->set_states(simulation_->runner().components(), simulation_->state().components,
+                         simulation_->state().frames);
     else
-      board_->set_states({}, {});
+      board_->set_states({}, {}, {});
     const Snapshot& s = simulation_->state();
     if (!simulation_->loaded())
       schematic_->set_values({});
@@ -190,6 +205,8 @@ void MainWindow::create_docks() {
   log_dock_ = dock(tr("Log"), "log", log_, Qt::BottomDockWidgetArea);
   problems_dock_ = dock(tr("Problems"), "problems", problems_, Qt::BottomDockWidgetArea);
   tabifyDockWidget(log_dock_, problems_dock_);
+  tabifyDockWidget(problems_dock_,
+                   dock(tr("Terminal"), "terminal", terminal_, Qt::BottomDockWidgetArea));
   log_dock_->raise();
   resizeDocks({project, values}, {240, 340}, Qt::Horizontal);
   resizeDocks({log_dock_}, {200}, Qt::Vertical);
@@ -341,6 +358,7 @@ void MainWindow::report(const QString& error) {
 }
 
 void MainWindow::show_message(const Message& m) {
+  if (m.from_component) return;  // shown by the terminal
   QString text = qs(m.text);
   while (text.endsWith(QLatin1Char('\n'))) text.chop(1);
   const QString where =
@@ -370,6 +388,17 @@ void MainWindow::set_top_module(const QString& top) {
   if (project_.isEmpty() || !release_project_file()) return;
   try {
     set_project_top(to_path(project_), top.toStdString());
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+  }
+  refresh_project();
+}
+
+void MainWindow::edit_memory_views(
+    const std::function<void(const std::filesystem::path&)>& change) {
+  if (project_.isEmpty() || !release_project_file()) return;
+  try {
+    change(to_path(project_));
   } catch (const std::exception& e) {
     report(QString::fromUtf8(e.what()));
   }
@@ -438,6 +467,7 @@ bool MainWindow::open_project(const QString& file) {
   project_ = absolute;
   project_panel_->show_project(project_, overview);
   board_->show_project(project_);
+  memory_->show_project(project_, overview.memory_views);
   // The ports of an earlier build, so that the board can be wired right away.
   const std::filesystem::path netlist =
       to_path(project_).parent_path() / ".cache" / "netlist_full.json";
@@ -465,6 +495,8 @@ bool MainWindow::close_project() {
   simulation_->unload();
   edit_component(QString());
   board_->show_project(QString());
+  memory_->show_project(QString(), {});
+  terminal_->clear();
   schematic_->clear();
   views_->setCurrentWidget(editors_);
   project_.clear();
@@ -478,7 +510,9 @@ bool MainWindow::close_project() {
 
 void MainWindow::refresh_project() {
   try {
-    project_panel_->show_project(project_, read_project_overview(to_path(project_)));
+    const ProjectOverview overview = read_project_overview(to_path(project_));
+    project_panel_->show_project(project_, overview);
+    memory_->show_project(project_, overview.memory_views);
   } catch (const std::exception& e) {
     report(QString::fromUtf8(e.what()));
   }
@@ -515,6 +549,7 @@ void MainWindow::build() {
   schematic_->set_values({});
   project_panel_->show_design({});
   problems_->clear();
+  terminal_->clear();
   assertions_listed_ = 0;
   log_->clear();
   log_dock_->raise();

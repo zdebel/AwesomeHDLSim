@@ -65,7 +65,8 @@ class BoardPanel : public QWidget {
   // --- Running. ---
 
   void set_states(const std::vector<Board::ComponentInfo>& components,
-                  const std::vector<ComponentState>& states);
+                  const std::vector<ComponentState>& states,
+                  const std::vector<std::shared_ptr<const ComponentFrame>>& frames);
 
   // --- Access for the tests and the main window. ---
 
@@ -110,6 +111,7 @@ class BoardPanel : public QWidget {
 
   void reload();
   void rebuild();
+  void apply_states();
   bool edit(const std::function<void(const std::filesystem::path&)>& change, bool rebuild_session);
   std::optional<PortSpec> port_spec(const Endpoint& end) const;
   std::vector<ComponentPort> ports_of(const ProjectOverview::Component& component,
@@ -130,6 +132,8 @@ class BoardPanel : public QWidget {
   QString top_;
   std::vector<TopPort> top_ports_;
   std::map<QString, BlockItem*> blocks_;
+  // What the running components show, by id.
+  std::map<QString, std::pair<ComponentState, std::shared_ptr<const ComponentFrame>>> shown_;
   std::vector<BoardWireItem*> wires_;
   QGraphicsPathItem* rubber_ = nullptr;
   QString wire_start_;

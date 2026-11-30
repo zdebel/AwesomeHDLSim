@@ -29,10 +29,15 @@ using detail::read_file;
 using detail::write_if_changed;
 
 // Change when the generated code or the cache layout changes.
-constexpr const char* kFormat = "ahs-cache-2";
+constexpr const char* kFormat = "ahs-cache-3";
 
+// CXXRTL_ASSERT: an address outside a memory aborts the process by default. As in
+// Verilog, such a read gives a fixed value (0 here) and such a write does nothing.
 const std::vector<std::string> kCompileFlags = {
-    "-std=c++20", "-O2", "-fPIC", "-shared", "-fvisibility=hidden", "-fvisibility-inlines-hidden"};
+    "-std=c++20",          "-O2",
+    "-fPIC",               "-shared",
+    "-fvisibility=hidden", "-fvisibility-inlines-hidden",
+    "-DCXXRTL_ASSERT(x)="};
 
 struct Cancelled {};
 
@@ -437,7 +442,7 @@ class Builder {
       targets.emplace(library, detail::base_name(module));
 
     std::string flags;
-    for (const std::string& f : kCompileFlags) flags += f + " ";
+    for (const std::string& f : kCompileFlags) flags += shell_quote(f) + " ";
     flags += "-I " + shell_quote(tools_.sdk_include.string()) + " -I " +
              shell_quote(tools_.runtime_include.string()) + " -isystem " +
              shell_quote(tools_.cxxrtl_include().string());

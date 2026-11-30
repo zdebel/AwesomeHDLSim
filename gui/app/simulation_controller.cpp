@@ -16,6 +16,7 @@ void SimulationController::load(SessionFactory factory) {
   runner_ = std::make_unique<SimulationRunner>(std::move(factory));
   runner_->set_speed(speed_);
   probe_set_ = runner_->probe(probes_);
+  memory_set_ = runner_->watch_memory(regions_);
   state_ = runner_->snapshot();
   timer_.start();
   Q_EMIT loaded_changed();
@@ -28,6 +29,7 @@ void SimulationController::unload() {
   runner_.reset();
   state_ = Snapshot();
   probe_set_ = 0;
+  memory_set_ = 0;
   Q_EMIT loaded_changed();
   Q_EMIT updated();
 }
@@ -41,7 +43,8 @@ void SimulationController::poll() {
   if (s.state == state_.state && s.time == state_.time && s.commands == state_.commands &&
       s.message == state_.message && s.cycles_per_second == state_.cycles_per_second &&
       s.values == state_.values && s.probe_set == state_.probe_set && s.probes == state_.probes &&
-      s.components == state_.components)
+      s.components == state_.components && s.frames == state_.frames &&
+      s.memory_set == state_.memory_set && s.memories == state_.memories)
     return;
   state_ = s;
   Q_EMIT updated();
@@ -73,6 +76,11 @@ std::uint64_t SimulationController::set_probes(std::vector<std::string> paths) {
   probes_ = std::move(paths);
   probe_set_ = runner_ ? runner_->probe(probes_) : 0;
   return probe_set_;
+}
+std::uint64_t SimulationController::watch_memory(std::vector<MemoryRegion> regions) {
+  regions_ = std::move(regions);
+  memory_set_ = runner_ ? runner_->watch_memory(regions_) : 0;
+  return memory_set_;
 }
 void SimulationController::set_speed(double ratio) {
   speed_ = ratio;

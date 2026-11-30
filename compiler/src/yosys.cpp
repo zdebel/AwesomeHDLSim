@@ -207,6 +207,10 @@ std::string module_script(const std::string& elaborated, const std::vector<Modul
     line("hierarchy -top ahs_top");
     line("setattr -mod -unset src *");
     line("setattr -unset src */*");
+    // A memory nobody in the design reads would be removed, though the memory
+    // viewer reads it.
+    line("memory_collect");  // one cell per memory, which can then be kept
+    line("setattr -set keep 1 t:$mem_v2");
     line("opt_clean");
     line("rename -enumerate");
     line("write_json " + job.directory + "/ports.json");

@@ -91,6 +91,8 @@ ProjectOverview read_project_overview(const fs::path& project_file) {
     for (const auto& [name, at] : positions.items())
       if (at.is_array() && at.size() == 2 && at[0].is_number() && at[1].is_number())
         overview.positions[name] = {at[0].get<double>(), at[1].get<double>()};
+    for (const Json& view : j.value("memory_views", Json::array()))
+      overview.memory_views.push_back(view.dump());
   } catch (const nlohmann::json::exception& e) {
     throw Error(project_file.string() + ": " + e.what());
   }
@@ -192,6 +194,29 @@ void set_board_position(const fs::path& project_file, const std::string& name, d
                         double y) {
   edit(project_file, [&](Json& j, const fs::path&) {
     j["layout"]["board"][name] = {std::llround(x), std::llround(y)};
+  });
+}
+
+void set_memory_view(const fs::path& project_file, const std::string& view) {
+  edit(project_file, [&](Json& j, const fs::path&) {
+    const Json added = Json::parse(view);
+    const std::string id = added.at("id").get<std::string>();
+    if (!j.contains("memory_views")) j["memory_views"] = Json::array();
+    for (Json& v : j["memory_views"])
+      if (v.value("id", std::string()) == id) {
+        v = added;
+        return;
+      }
+    j["memory_views"].push_back(added);
+  });
+}
+
+void remove_memory_view(const fs::path& project_file, const std::string& id) {
+  edit(project_file, [&](Json& j, const fs::path&) {
+    Json kept = Json::array();
+    for (const Json& v : j.value("memory_views", Json::array()))
+      if (v.value("id", std::string()) != id) kept.push_back(v);
+    j["memory_views"] = std::move(kept);
   });
 }
 

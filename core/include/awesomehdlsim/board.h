@@ -1,6 +1,8 @@
 // The board around a design: its components and the wires between them and the
 // top module.
 #pragma once
+#include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -53,6 +55,9 @@ class Board {
   void set_visual_window(Time window) { visual_window_ = window; }
   // One state per component, in the order of components().
   void snapshot(std::vector<ComponentState>& states);
+  // The latest picture of each component, null where there is none. Pictures are
+  // copied only when they change, and never altered afterwards.
+  void frames(std::vector<std::shared_ptr<const ComponentFrame>>& frames);
 
  private:
   class Instance;
@@ -73,6 +78,10 @@ class Board {
   std::vector<std::string> unconnected_;
   std::optional<ClockParams> clock_;
   Time visual_window_ = 0;
+  std::filesystem::path directory_;
+  std::vector<std::shared_ptr<const ComponentFrame>> frames_;
+  std::map<std::string, MemoryInfo> memories_;  // filled when first asked for
+  const MemoryInfo& memory_at(const std::string& path);
 };
 
 }  // namespace ahs

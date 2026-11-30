@@ -135,6 +135,24 @@ class Board::Instance final : public ComponentContext {
   }
   const Value& input(std::size_t port) const override { return inputs.at(port); }
   Time visual_window() const override { return board_.visual_window_; }
+  std::string resolve_path(const std::string& file) const override {
+    return (board_.directory_ / file).lexically_normal().string();
+  }
+  MemoryShape memory(const std::string& path) const override {
+    const MemoryInfo& m = board_.memory_at(path);
+    return {m.width, m.depth};
+  }
+  void write_memory(const std::string& path,
+                    const std::vector<std::uint32_t>& chunks) override {
+    const MemoryInfo& m = board_.memory_at(path);
+    if (chunks.size() != Value::chunks_for(m.width) * m.depth)
+      throw Error("component " + id + ": wrong amount of data for " + path);
+    std::copy(chunks.begin(), chunks.end(), m.data);
+    board_.simulator_.touch(m.instance);
+  }
+  void output_text(const std::string& text) override {
+    board_.simulator_.post_message({board_.simulator_.now(), id, false, text, true});
+  }
 
   Board& board_;
   const std::string id;
@@ -149,7 +167,7 @@ class Board::Instance final : public ComponentContext {
 
 Board::Board(Simulator& simulator, const Project& project, InstanceId root,
              std::shared_ptr<const ComponentRegistry> registry)
-    : simulator_(simulator), registry_(std::move(registry)) {
+    : simulator_(simulator), registry_(std::move(registry)), directory_(project.directory) {
   // Scheduled actions of components live in the simulator.
   simulator.retain(registry_);
   const std::string top = simulator.instance_path(root);
@@ -285,11 +303,40 @@ Board::Board(Simulator& simulator, const Project& project, InstanceId root,
       unconnected_.push_back(top + "." + name);
   }
 
-  for (const auto& i : instances_) i->component->start(*i);
+  for (const auto& i : instances_) {
+    try {
+      i->component->start(*i);
+    } catch (const std::exception& e) {
+      throw Error("component " + i->id + ": " + e.what());
+    }
+  }
   simulator.on_step([this](Time) { deliver(); });
 }
 
 Board::~Board() = default;
+
+const MemoryInfo& Board::memory_at(const std::string& path) {
+  if (memories_.empty())
+    for (MemoryInfo& m : simulator_.memories()) {
+      std::string key = m.path;
+      memories_.emplace(std::move(key), std::move(m));
+    }
+  const auto it = memories_.find(path);
+  if (it == memories_.end()) throw Error("the design has no memory " + path);
+  return it->second;
+}
+
+void Board::frames(std::vector<std::shared_ptr<const ComponentFrame>>& frames) {
+  frames_.resize(instances_.size());
+  for (std::size_t i = 0; i < instances_.size(); ++i) {
+    const ComponentFrame* latest = instances_[i]->component->frame();
+    if (!latest)
+      frames_[i] = nullptr;
+    else if (!frames_[i] || frames_[i]->serial != latest->serial)
+      frames_[i] = std::make_shared<const ComponentFrame>(*latest);
+  }
+  frames = frames_;
+}
 
 // Hands changed values to the components that read them.
 void Board::deliver() {

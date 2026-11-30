@@ -152,6 +152,12 @@ class BlockItem : public QGraphicsItem, public ComponentViewContext {
     state_ = state;
     update();
   }
+  void set_frame(const std::shared_ptr<const ComponentFrame>& frame) {
+    if (!view_ || frame == frame_) return;
+    frame_ = frame;
+    view_->set_frame(frame_.get());
+    update();
+  }
 
   void send(const ComponentCommand& command) override { panel_->send(name_, command); }
 
@@ -257,6 +263,7 @@ class BlockItem : public QGraphicsItem, public ComponentViewContext {
   const ComponentViewType* view_type_;
   QPalette palette_;
   ComponentState state_;
+  std::shared_ptr<const ComponentFrame> frame_;
   std::vector<Pin> pins_;
   QSizeF size_;
   QPointF body_;
@@ -484,6 +491,7 @@ void BoardPanel::rebuild() {
     scene_->addItem(wire);
   }
   route_wires();
+  apply_states();
   if (blocks_.count(chosen)) blocks_[chosen]->setSelected(true);
   scene_->setSceneRect(scene_->itemsBoundingRect().adjusted(-40, -60, 200, 200) |
                        QRectF(0, 0, 700, 420));
@@ -563,7 +571,8 @@ QString BoardPanel::add_component(const QString& type_name, const QPointF& at) {
   // "button0", "button1" ...
   static const std::map<QString, QString> stems = {
       {"clock", "clk"}, {"reset", "rst"}, {"led_bar", "led"}, {"seven_segment", "display"},
-      {"button", "button"}, {"switch", "sw"}};
+      {"button", "button"}, {"switch", "sw"}, {"rom", "rom"}, {"uart", "uart"},
+      {"vga", "vga"}};
   const auto stem = stems.find(type_name);
   const QString base = stem != stems.end() ? stem->second : type_name;
   QString id;
@@ -796,17 +805,23 @@ void BoardPanel::finish_wire(const QPointF& at) {
   if (!start.isEmpty() && !end.isEmpty() && start != end) connect_ends(start, end);
 }
 
-void BoardPanel::set_states(const std::vector<Board::ComponentInfo>& components,
-                            const std::vector<ComponentState>& states) {
-  QSet<QString> shown;
-  for (std::size_t i = 0; i < components.size() && i < states.size(); ++i) {
-    const auto it = blocks_.find(qs(components[i].id));
-    if (it == blocks_.end()) continue;
-    it->second->set_state(states[i]);
-    shown.insert(it->first);
+void BoardPanel::set_states(
+    const std::vector<Board::ComponentInfo>& components,
+    const std::vector<ComponentState>& states,
+    const std::vector<std::shared_ptr<const ComponentFrame>>& frames) {
+  shown_.clear();
+  for (std::size_t i = 0; i < components.size() && i < states.size(); ++i)
+    shown_[qs(components[i].id)] = {states[i], i < frames.size() ? frames[i] : nullptr};
+  apply_states();
+}
+
+// Also after the blocks were rebuilt, so that a paused board does not go blank.
+void BoardPanel::apply_states() {
+  for (const auto& [name, item] : blocks_) {
+    const auto it = shown_.find(name);
+    item->set_state(it == shown_.end() ? ComponentState() : it->second.first);
+    item->set_frame(it == shown_.end() ? nullptr : it->second.second);
   }
-  for (const auto& [name, item] : blocks_)
-    if (!shown.contains(name)) item->set_state({});
 }
 
 ComponentState BoardPanel::state_of(const QString& id) const {

@@ -1,20 +1,33 @@
 // Real compiled designs on the engine.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <chrono>
+#include <fstream>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "awesomehdlsim/board.h"
 #include "awesomehdlsim/design.h"
 #include "awesomehdlsim/error.h"
+#include "awesomehdlsim/memory_view.h"
+#include "awesomehdlsim/project.h"
+#include "awesomehdlsim/runner.h"
 #include "awesomehdlsim/sources.h"
 
 using namespace ahs;
 
 namespace {
+
+nlohmann::json read_json(const std::string& file) {
+  std::ifstream in(file);
+  return nlohmann::json::parse(in, nullptr, true, true);
+}
 
 struct Loaded {
   LibraryCache libraries;
@@ -303,3 +316,177 @@ TEST_CASE("known limitation: a gated clock through a module can glitch", "[desig
   CHECK(flat.get("pulses") == 0);
   CHECK(hier.get("pulses") != 0);
 }
+
+// --- Memory and video: the acceptance of phase 7, on the examples. -----------
+
+namespace {
+
+// An example as the application runs it.
+struct Example {
+  explicit Example(const std::string& name)
+      : runner(project_session(std::string(DESIGN_DIR) + "/" + name + "/design.json",
+                               std::string(EXAMPLES_DIR) + "/" + name + "/" + name +
+                                   ".ahs.json")) {}
+  SimulationRunner runner;
+  std::string text;  // received by components
+
+  // The state after the commands sent so far have been carried out and the
+  // simulation has paused again.
+  const Snapshot& settled() {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (true) {
+      const Snapshot& s = runner.snapshot();
+      for (const Message& m : runner.take_messages().list)
+        if (m.from_component) text += m.text;
+      if (s.commands == runner.commands_sent() && s.state != RunState::Running) {
+        INFO(s.message);
+        REQUIRE(s.state == RunState::Paused);
+        return s;
+      }
+      REQUIRE(std::chrono::steady_clock::now() < deadline);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  std::size_t component(const std::string& id) const {
+    for (std::size_t i = 0; i < runner.components().size(); ++i)
+      if (runner.components()[i].id == id) return i;
+    FAIL("no component " << id);
+    return 0;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("a design draws a picture into video memory", "[designs]") {
+  Example e("framebuffer");
+  const Project project = load_project(std::string(EXAMPLES_DIR) +
+                                       "/framebuffer/framebuffer.ahs.json");
+  const auto overview = read_json(std::string(EXAMPLES_DIR) +
+                                  "/framebuffer/framebuffer.ahs.json");
+  const MemoryView view = parse_memory_view(overview.at("memory_views").at(0).dump());
+  e.runner.watch_memory({{view.memory, view.base, words_shown(view, 8)}});
+  e.runner.step_time(4 * kMillisecond);
+  const Snapshot& s = e.settled();
+  REQUIRE(s.memories.size() == 1);
+  REQUIRE(s.memories[0].width == 8);
+  const Image image = render_image(view, s.memories[0]);
+  REQUIRE(image.width == 64);
+  REQUIRE(image.height == 48);
+  auto expand = [](unsigned v, unsigned most) { return v * 255 / most; };
+  int wrong = 0;
+  for (unsigned y = 0; y < 48; ++y)
+    for (unsigned x = 0; x < 64; ++x) {
+      const std::uint32_t expected = 0xff000000 | expand(x >> 3, 7) << 16 |
+                                     expand(y >> 3, 7) << 8 | (x == y ? 255u : 0u);
+      wrong += image.pixels[y * 64 + x] != expected;
+    }
+  CHECK(wrong == 0);
+}
+
+TEST_CASE("a 640x480 VGA design shows a stable picture", "[designs]") {
+  Example e("vga_pattern");
+  const std::size_t monitor = e.component("vga0");
+  // Frames of 800 x 525 pixels at 25 MHz last 16.8 ms.
+  e.runner.step_time(40 * kMillisecond);
+  const std::shared_ptr<const ComponentFrame> first = e.settled().frames.at(monitor);
+  REQUIRE(first);
+  REQUIRE(first->width == 640);
+  REQUIRE(first->height == 480);
+  const std::uint32_t bars[] = {0xffffffff, 0xffffff00, 0xff00ffff, 0xff00ff00,
+                                0xffff00ff, 0xffff0000, 0xff0000ff, 0xff000000};
+  int wrong = 0;
+  for (unsigned y = 0; y < 480; ++y)
+    for (unsigned x = 0; x < 640; ++x) {
+      std::uint32_t expected = bars[x / 80];
+      if (y >= 360) expected = 0xff000000 | (x / 40) * 17 * 0x010101;
+      if (x == 0 || x == 639 || y == 0 || y == 479) expected = 0xffffffff;
+      wrong += first->pixels[y * 640 + x] != expected;
+    }
+  CHECK(wrong == 0);
+  e.runner.step_time(40 * kMillisecond);
+  const Snapshot& s = e.settled();
+  const std::shared_ptr<const ComponentFrame> later = s.frames.at(monitor);
+  REQUIRE(later);
+  CHECK(later->serial > first->serial);
+  CHECK(later->pixels == first->pixels);
+  CHECK(s.components.at(monitor).at(1) == Catch::Approx(25e6 / (800 * 525)));
+}
+
+TEST_CASE("a UART echoes in both directions", "[designs]") {
+  Example e("uart_echo");
+  e.runner.step_time(3 * kMillisecond);
+  e.settled();
+  CHECK(e.text == "Hello from HDL!\n");
+  e.text.clear();
+  const std::string sent = "The quick brown fox jumps over the lazy dog 0123456789\n";
+  e.runner.command_component("uart0", {"send", 0, sent});
+  e.runner.step_time(8 * kMillisecond);
+  const Snapshot& s = e.settled();
+  CHECK(e.text == sent);
+  const ComponentState& state = s.components.at(e.component("uart0"));
+  CHECK(state.at(0) == 16 + sent.size());  // received
+  CHECK(state.at(1) == 0);                 // nothing left to send
+  CHECK(state.at(2) == 0);                 // no errors
+}
+
+TEST_CASE("a ROM component fills a memory of the design", "[designs]") {
+  Example e("rom_leds");
+  std::size_t port = 0;
+  for (std::size_t i = 0; i < e.runner.signals().size(); ++i)
+    if (e.runner.signals()[i].path == "rom_leds.leds") port = i;
+  auto shown = [&] { return e.settled().values.at(port).to_uint64(); };
+  // Filled before time 0; the rising edge at time 0 falls into the reset.
+  CHECK(shown() == 1);
+  std::vector<std::uint64_t> seen;
+  for (int cycle = 0; cycle < 5; ++cycle) {
+    e.runner.step_cycles(1);
+    seen.push_back(shown());
+  }
+  CHECK(seen == std::vector<std::uint64_t>{2, 4, 8, 16, 32});
+  e.runner.reset();
+  CHECK(shown() == 1);
+}
+
+TEST_CASE("unread memories stay, and addresses outside a memory do no harm", "[designs]") {
+  SimulationRunner runner(
+      project_session(std::string(DESIGN_DIR) + "/memory_edges/design.json",
+                      std::string(PROJECT_DIR) + "/memory_edges.ahs.json"));
+  std::vector<std::string> names;
+  for (const WatchedMemory& m : runner.memories()) names.push_back(m.path);
+  REQUIRE(names == std::vector<std::string>{"memory_edges.log_mem", "memory_edges.small_mem"});
+  runner.watch_memory({{names[0], 0, 100}, {names[1], 8, 4}});
+  runner.step_cycles(40);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  const Snapshot* s = nullptr;
+  do {
+    REQUIRE(std::chrono::steady_clock::now() < deadline);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    s = &runner.snapshot();
+  } while (s->commands != runner.commands_sent() || s->state == RunState::Running);
+  REQUIRE(s->state == RunState::Paused);
+  // A request beyond the end of a memory is cut short.
+  REQUIRE(s->memories.at(0).size() == 16);
+  for (std::uint64_t i = 0; i < 16; ++i)
+    CHECK(s->memories[0].word(i).to_uint64() == 0xa0 + i);
+  REQUIRE(s->memories.at(1).size() == 2);
+  CHECK(s->memories[1].first == 8);
+  CHECK(s->memories[1].word(9).to_uint64() == 0x59);
+  // The 40th cycle leaves the address at 8; reads further on give 0.
+  auto value = [&](const char* path) {
+    for (std::size_t i = 0; i < runner.signals().size(); ++i)
+      if (runner.signals()[i].path == path) return s->values[i].to_uint64();
+    FAIL("no signal " << path);
+    return std::uint64_t{0};
+  };
+  CHECK(value("memory_edges.count") == 8);
+  CHECK(value("memory_edges.q") == 0x58);
+  runner.step_cycles(4);
+  do {
+    REQUIRE(std::chrono::steady_clock::now() < deadline);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    s = &runner.snapshot();
+  } while (s->commands != runner.commands_sent() || s->state == RunState::Running);
+  CHECK(value("memory_edges.count") == 12);
+  CHECK(value("memory_edges.q") == 0);
+}
+

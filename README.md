@@ -3,9 +3,9 @@
 A Verilog/VHDL simulator with a Qt GUI. See [PLAN.md](PLAN.md) for the design and phases.
 
 Status: phases 1 (proof of concept, see [docs/phase1-spike.md](docs/phase1-spike.md)),
-2 (simulation engine), 3 (compiler), 4 (GUI), 5 (schematic) and 6 (components and board) are
-done: projects are built and simulated with `ahs-run` or in the application `ahs-gui`. Linux
-only for now.
+2 (simulation engine), 3 (compiler), 4 (GUI), 5 (schematic), 6 (components and board) and
+7 (memory and video) are done: projects are built and simulated with `ahs-run` or in the
+application `ahs-gui`. Linux only for now.
 
 ## Building (Linux or WSL)
 
@@ -81,6 +81,20 @@ place and wire components.
 | Switch (`switch`) | `out` | `on`, `active_low`, `bounce` |
 | LEDs (`led_bar`) | `in[count]` | `count`, `color`, `active_low` |
 | 7-segment (`seven_segment`) | `seg[8]`, `sel[digits]`, or `value[4·digits]` in hex mode | `digits`, `mode` (`segments`, `hex`), `active_low`, `persistence` |
+| ROM (`rom`) | none when filling a memory, else `addr`, `data[width]` | `file`, `memory`, `width`, `depth` |
+| UART terminal (`uart`) | `rx` (from the design), `tx` (to the design) | `baud`, `data_bits`, `parity`, `stop_bits` |
+| VGA monitor (`vga`) | `hsync`, `vsync`, `rgb[color_bits]` | `timing` (`640x480@60`, `800x600@60`, `1024x768@60`), `color_bits` (3, 6, 8, 12, 16, 24), `zoom` |
+
+A ROM reads a memory file (see [docs/project-file.md](docs/project-file.md)) named relative to
+the project. With `memory` set to the path of a memory in the design (as in the Memory tab) it
+fills that memory before the simulation starts; otherwise it is a ROM on the board that answers
+its address without delay. Editing the file takes effect at the next build or board change, not
+at Reset.
+
+The VGA monitor needs no pixel clock: it measures the length of a pixel from the distance of
+the horizontal syncs, so a 25 MHz design works with the 25.175 MHz timing. `rgb` holds red in
+its highest bits; with 8 bits it is RGB332, with 16 RGB565. The picture appears after the first
+complete frame.
 
 LED brightness is the share of time lit over what looks like one moment at the current speed;
 paused or stepping, LEDs show the present level. Components are plugins in `build/components/`
@@ -103,6 +117,44 @@ the wires between them, updated while the simulation runs.
   the project; "Reset Layout" forgets those of the module shown. Wires of moved blocks are
   routed simply and may cross other blocks.
 
+### Memory
+
+The Memory tab shows any memory of the design while it is loaded; only what is on screen is
+read from the simulation.
+
+- **hex, ASCII, bits, numbers**: the whole memory as a table. Words that changed in the last
+  step (or, while running, since the previous refresh) are highlighted. "Address" scrolls to a
+  word.
+- **image**: words as pixels, from "Address" on, in 1bpp, RGB332, RGB565, RGB888 or an 8-bit
+  palette. Several pixels of a word run from its low bits up ("high bits first" reverses
+  this); a pixel wider than a word takes consecutive words, low bits first.
+- **text screen**: every word is a character (code in bits 7:0; with 16-bit words also the
+  foreground color in bits 11:8 and the background in 15:12, the 16 PC colors). The font is a
+  memory of the design or a memory file next to the project: 256 glyphs, "Glyph height" words
+  each, top row first, the highest bit leftmost.
+
+"Save View" keeps the settings in the project under a name; the first saved view is shown when
+the project is opened. A palette can only be given in the project file.
+
+### Terminal
+
+The Terminal panel (bottom, beside the log) shows what UART components receive from the
+design and sends text to it.
+
+## Examples
+
+Open one with `build/gui/ahs-gui examples/<name>/<name>.ahs.json`, press F7, then F5.
+
+| Example | Shows |
+|---|---|
+| `uart_echo` | a UART that greets and echoes: type in the Terminal panel |
+| `vga_pattern` | a 640×480 test picture on a VGA monitor on the board |
+| `framebuffer` | a picture drawn into video memory: see the Memory tab |
+| `rom_leds` | LEDs following a pattern that a ROM component loads into the design |
+
+A VGA frame is 420,000 clock cycles, so the picture refreshes a few times per second on a
+typical machine; set the speed to maximum.
+
 ## Running a simulation
 
 ```sh
@@ -116,7 +168,8 @@ build/cli/ahs-run tests/e2e/projects/hier.ahs.json --build --cache build/demo \
 
 `ahs-run` finds the toolchain through `--toolchain` or `AHS_OSS_CAD_ROOT` (default
 `~/tools/oss-cad-suite`), the C++ compiler through `CXX` (default `c++`). It compiles
-modules against headers in this source tree.
+modules against headers in this source tree. What UART components receive is printed line by
+line.
 
 The project file is described in [docs/project-file.md](docs/project-file.md). `ahs-run`
 runs the board's components too; buttons and switches stay as the project sets them.

@@ -10,7 +10,7 @@
 
 namespace ahs {
 
-inline constexpr std::uint32_t kComponentViewApiVersion = 1;
+inline constexpr std::uint32_t kComponentViewApiVersion = 2;
 
 // Lets a view tell its simulation side what the user did.
 class ComponentViewContext {
@@ -36,6 +36,8 @@ class ComponentView {
     return false;
   }
   virtual void release(ComponentViewContext& /*context*/) {}
+  // The component has a new picture (null: none any more).
+  virtual void set_frame(const ComponentFrame* /*frame*/) {}
 };
 
 struct ComponentViewType {

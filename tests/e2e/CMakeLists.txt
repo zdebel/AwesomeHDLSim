@@ -11,20 +11,31 @@ if(CMAKE_GENERATOR MATCHES "Ninja")
 endif()
 
 foreach(name blinky ram hier hier_flat comb comb_flat race race_flat pipe pipe_flat
-        deep deep_flat mixed mixed_flat glitch glitch_flat ddr ddr_flat dual dual_flat scan_test loop)
+        deep deep_flat mixed mixed_flat glitch glitch_flat ddr ddr_flat dual dual_flat scan_test memory_edges loop)
   add_test(NAME e2e.build.${name}
     COMMAND ahs-run ${projects}/${name}.ahs.json --build --cache ${designs}/${name})
   set_tests_properties(e2e.build.${name} PROPERTIES
     FIXTURES_SETUP designs ENVIRONMENT "${tool_environment}")
 endforeach()
 
+# The examples must build; their tests simulate them with their own boards.
+foreach(name uart_echo vga_pattern framebuffer rom_leds)
+  add_test(NAME e2e.build.${name}
+    COMMAND ahs-run ${PROJECT_SOURCE_DIR}/examples/${name}/${name}.ahs.json
+      --build --cache ${designs}/${name})
+  set_tests_properties(e2e.build.${name} PROPERTIES
+    FIXTURES_SETUP designs ENVIRONMENT "${tool_environment}")
+endforeach()
+
 add_executable(ahs-e2e-tests test_designs.cpp test_compiler.cpp)
-target_link_libraries(ahs-e2e-tests PRIVATE ahs::core ahs::compiler Catch2::Catch2WithMain)
+target_link_libraries(ahs-e2e-tests PRIVATE ahs::core ahs::compiler Catch2::Catch2WithMain
+  nlohmann_json::nlohmann_json)
 target_compile_options(ahs-e2e-tests PRIVATE ${AHS_WARNINGS})
 target_compile_definitions(ahs-e2e-tests PRIVATE
   DESIGN_DIR="${designs}"
   PROJECT_DIR="${projects}"
   HDL_DIR="${PROJECT_SOURCE_DIR}/tests/hdl"
+  EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples"
   WORK_DIR="${CMAKE_CURRENT_BINARY_DIR}/work")
 
 add_test(NAME e2e.designs COMMAND ahs-e2e-tests "[designs]")

@@ -70,6 +70,7 @@ SimulationRunner::SimulationRunner(SessionFactory factory) : factory_(std::move(
   session_ = make_session();
   for (const Signal& s : session_.watched) signals_.push_back({s.path, s.width});
   has_clock_ = session_.info.clock.has_value();
+  for (const auto& [path, m] : session_.memories) memory_list_.push_back({path, m.width, m.depth});
   if (session_.info.board) components_ = session_.info.board->components();
   publish();
   thread_ = std::jthread([this](std::stop_token stop) { thread_main(stop); });
@@ -85,6 +86,16 @@ SimulationRunner::Session SimulationRunner::make_session() {
   session.simulator = std::make_unique<Simulator>();
   session.simulator->on_message([this](const Message& message) {
     const std::lock_guard lock(message_mutex_);
+    // A terminal sends its text byte by byte: collect it.
+    constexpr std::size_t kLongest = 65536;
+    if (message.from_component && !messages_.list.empty()) {
+      Message& last = messages_.list.back();
+      if (last.from_component && last.instance == message.instance &&
+          last.text.size() < kLongest) {
+        last.text += message.text;
+        return;
+      }
+    }
     if (messages_.list.size() < kMessageLimit)
       messages_.list.push_back(message);
     else
@@ -97,6 +108,10 @@ SimulationRunner::Session SimulationRunner::make_session() {
                                  [&](const Signal& s) { return s.path == path; });
     if (it == all.end()) throw Error("no signal " + path);
     session.watched.push_back(*it);
+  }
+  for (MemoryInfo& m : session.simulator->memories()) {
+    std::string path = m.path;
+    session.memories.emplace(std::move(path), std::move(m));
   }
   // Settle the initial state, including events due at time 0.
   session.simulator->run_until(0);
@@ -124,6 +139,10 @@ bool SimulationRunner::reset() { return send(Reset{}); }
 bool SimulationRunner::set_speed(double ratio) { return send(SetSpeed{ratio}); }
 bool SimulationRunner::command_component(std::string id, ComponentCommand command) {
   return send(ToComponent{std::move(id), std::move(command)});
+}
+std::uint64_t SimulationRunner::watch_memory(std::vector<MemoryRegion> regions) {
+  if (!send(WatchMemory{std::move(regions), memories_sent_ + 1})) return 0;
+  return ++memories_sent_;
 }
 std::uint64_t SimulationRunner::probe(std::vector<std::string> paths) {
   if (!send(Probe{std::move(paths), probes_sent_ + 1})) return 0;
@@ -168,6 +187,11 @@ void SimulationRunner::resolve_probes() {
 }
 
 void SimulationRunner::apply(const Command& command) {
+  if (const auto* watch = std::get_if<WatchMemory>(&command)) {
+    regions_ = watch->regions;
+    memory_set_ = watch->id;
+    return;
+  }
   if (const auto* probe = std::get_if<Probe>(&command)) {
     probe_paths_ = probe->paths;
     probe_set_ = probe->id;
@@ -319,6 +343,27 @@ void SimulationRunner::publish() {
     session_.info.board->set_visual_window(
         static_cast<Time>(blend * static_cast<double>(kSecond)));
     session_.info.board->snapshot(s.components);
+    session_.info.board->frames(s.frames);
+  } else {
+    s.frames.clear();
+  }
+  s.memory_set = memory_set_;
+  s.memories.resize(regions_.size());
+  for (std::size_t i = 0; i < regions_.size(); ++i) {
+    MemoryWords& words = s.memories[i];
+    const MemoryRegion& region = regions_[i];
+    const auto it = session_.memories.find(region.path);
+    words.chunks.clear();
+    words.width = 0;
+    words.first = 0;
+    if (it == session_.memories.end()) continue;
+    const MemoryInfo& m = it->second;
+    const std::uint64_t first = std::min<std::uint64_t>(region.first, m.depth);
+    const std::uint64_t count = std::min<std::uint64_t>(region.count, m.depth - first);
+    const std::size_t stride = Value::chunks_for(m.width);
+    words.width = m.width;
+    words.first = static_cast<std::uint32_t>(first);
+    words.chunks.assign(m.data + first * stride, m.data + (first + count) * stride);
   }
   s.message = message_;
   s.commands = commands_done_;

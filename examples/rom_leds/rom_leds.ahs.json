@@ -1,0 +1,56 @@
+{
+  "name": "rom_leds",
+  "top": "rom_leds",
+  "sources": [
+    {
+      "path": "rom_leds.sv"
+    }
+  ],
+  "board": {
+    "components": [
+      {
+        "id": "clk0",
+        "type": "clock",
+        "params": {
+          "freq_hz": 8
+        }
+      },
+      {
+        "id": "rst0",
+        "type": "reset",
+        "params": {
+          "duration": "50ms"
+        }
+      },
+      {
+        "id": "rom0",
+        "type": "rom",
+        "params": {
+          "file": "pattern.hex",
+          "memory": "rom_leds.pattern"
+        }
+      },
+      {
+        "id": "led0",
+        "type": "led_bar",
+        "params": {
+          "count": 8
+        }
+      }
+    ],
+    "wires": [
+      {
+        "from": "clk0.out",
+        "to": "rom_leds.clk"
+      },
+      {
+        "from": "rst0.out",
+        "to": "rom_leds.rst"
+      },
+      {
+        "from": "rom_leds.leds",
+        "to": "led0.in"
+      }
+    ]
+  }
+}

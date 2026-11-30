@@ -18,6 +18,8 @@ add_library(ahs_gui STATIC
   app/simulation_controller.cpp
   editor/code_editor.cpp
   editor/editor_tabs.cpp
+  memview/memory_panel.cpp
+  memview/terminal_panel.cpp
   schematic/schematic_panel.cpp)
 add_library(ahs::gui ALIAS ahs_gui)
 set_target_properties(ahs_gui PROPERTIES AUTOMOC ON)

@@ -48,12 +48,13 @@ struct MemoryInfo {
   std::uint32_t* data;  // depth words of Value::chunks_for(width) chunks
 };
 
-// Something the design printed, or an assertion that failed.
+// Something the design printed, an assertion that failed, or text of a component.
 struct Message {
   Time time = 0;
-  std::string instance;
+  std::string instance;  // or the component id
   bool assertion = false;
-  std::string text;  // as the design wrote it, including any newline
+  std::string text;  // as written, including any newline
+  bool from_component = false;
 };
 
 struct Statistics {
@@ -115,7 +116,14 @@ class Simulator {
   // run_until() has settled the initial state.
   void on_step(std::function<void(Time)> observer);
 
+  // Marks an instance for evaluation after its state was changed from outside,
+  // e.g. through a memory pointer. Takes effect at the next settle().
+  void touch(InstanceId id) { mark(id); }
+
   // --- Observation. ---
+
+  // Passes a message to the handler, as the instances' own messages are.
+  void post_message(const Message& message);
 
   // Receives the messages of all instances. Without a handler they go to stderr.
   void on_message(std::function<void(const Message&)> handler) {

@@ -4,6 +4,7 @@
 #include <csignal>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -197,7 +198,22 @@ int run(const Options& options) {
     return 0;
   }
 
-  simulator.on_message([](const ahs::Message& m) {
+  // Components send text piece by piece: it is printed line by line.
+  std::map<std::string, std::string> lines;
+  simulator.on_message([&lines](const ahs::Message& m) {
+    if (m.from_component) {
+      std::string& line = lines[m.instance];
+      for (char c : m.text) {
+        if (c == '\n') {
+          std::printf("[%s] %s: %s\n", ahs::format_time(m.time).c_str(), m.instance.c_str(),
+                      line.c_str());
+          line.clear();
+        } else if (c != '\r') {
+          line += c;
+        }
+      }
+      return;
+    }
     std::string text = m.text;
     while (text.ends_with('\n')) text.pop_back();
     std::printf("[%s] %s: %s%s\n", ahs::format_time(m.time).c_str(), m.instance.c_str(),
@@ -222,6 +238,8 @@ int run(const Options& options) {
   const double seconds =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 
+  for (const auto& [id, line] : lines)
+    if (!line.empty()) std::printf("[end] %s: %s\n", id.c_str(), line.c_str());
   if (tracer) {
     tracer->finish();
     if (!vcd) throw ahs::Error("writing " + options.vcd + " failed");

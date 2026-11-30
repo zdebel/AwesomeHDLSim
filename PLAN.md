@@ -230,38 +230,12 @@ Step 2 must be complete before any `commit()`, otherwise a clock passing through
 
 Each component is a plugin (`.so`) with two parts: **simulation logic** (sim thread) and a **Qt widget** (GUI thread), linked by a versioned state snapshot. Built-in components are loaded as plugins through the same interface — so the API is "real" from day one.
 
-```cpp
-// sdk/include/awesomehdlsim/component.h  (sketch)
-namespace ahs {
+The interfaces are `sdk/include/awesomehdlsim/component.h` and `component_view.h`:
 
-struct ComponentContext {
-  Scheduler& sched;                  // schedule(time, callback), now()
-  void set_output(PortId, const Value&);
-  Value get_input(PortId) const;
-};
-
-class IComponent {                   // simulation part
-public:
-  virtual ~IComponent() = default;
-  virtual std::vector<PortDesc> ports() const = 0;
-  virtual ParamSchema params() const = 0;              // drives the GUI property panel
-  virtual void init(ComponentContext&, const ParamValues&) = 0;
-  virtual void on_input_change(PortId, const Value&) {}
-  virtual void apply_ui_command(const Command&) {}     // from the GUI queue
-  virtual void snapshot(StateBuffer&) const = 0;       // for the widget
-};
-
-class IComponentView : public QGraphicsObject {        // GUI part
-public:
-  virtual void update_from_snapshot(const StateBuffer&) = 0;
-  // paint(), mouse handling → Command into the queue
-};
-
-} // namespace ahs
-
-// Plugin export:
-extern "C" AHS_EXPORT const ahs::ComponentPluginInfo* ahs_get_component_plugin();
-```
+- A `ComponentType` describes parameters (which also drive the property panel) and ports, and creates the `Component`.
+- `Component` (sim thread): `start`, `input_changed`, `command`, `snapshot` (a vector of numbers), `frame` (a picture, for video).
+- `ComponentContext`: time and event scheduling, ports, files of the project, memories of the design, text output.
+- `ComponentView` (GUI thread, a plugin of its own): paints the state and frame, sends mouse actions back as commands.
 
 Note: the component API is C++ (components are built with the same compiler as the application). If third-party plugins are ever needed, add a C ABI layer analogous to the module one.
 
@@ -387,12 +361,13 @@ AwesomeHDLSim/
   compiler/                # Yosys/GHDL driver, ABI wrapper generator, cache, Ninja
   schematic/               # netlist -> graph -> layout (no Qt)
   components/              # built-in components (sim part + Qt widgets)
-    clock/ button/ led/ sevenseg/ rom/ memview/ video_fb/ video_vga/ uart/
+    clock/ reset/ button/ switch/ led/ sevenseg/ rom/ uart/ vga/
   gui/                     # Qt application
-    app/ schematic/ board/ memview/ wave/ editor/
+    app/ schematic/ board/ memview/ editor/
   cli/                     # ahs-run: headless simulation (CI, tests)
+  examples/                # projects to open: UART echo, VGA, framebuffer, ROM
   tests/
-    hdl/                   # sample HDL designs (blinky, counter, uart, vga)
+    hdl/                   # HDL designs of the tests
     unit/                  # core/compiler unit tests
     golden/                # golden VCD files for regression tests
   docs/
@@ -506,15 +481,17 @@ Goal: validate the whole concept before writing production code.
 
 ### Phase 7 — Memory and video (2–3 weeks)
 
-- [ ] Pick a memory from the hierarchy (list of `debug_items` of kind MEMORY).
-- [ ] Memory viewer: hex / ASCII / bits / numbers, with change highlighting.
-- [ ] ROM from a `.hex` / `.bin` / `.mif` file.
-- [ ] Framebuffer with a descriptor (pixel formats, palette, scale).
-- [ ] Text mode (character memory + font ROM).
-- [ ] VGA decoder (hsync/vsync/RGB).
-- [ ] UART terminal.
+- [x] Pick a memory from the hierarchy (list of `debug_items` of kind MEMORY).
+- [x] Memory viewer: hex / ASCII / bits / numbers, with change highlighting.
+- [x] ROM from a `.hex` / `.bin` / `.mif` file.
+- [x] Framebuffer with a descriptor (pixel formats, palette, scale).
+- [x] Text mode (character memory + font ROM).
+- [x] VGA decoder (hsync/vsync/RGB).
+- [x] UART terminal.
 
 **Acceptance criteria**: a sample design drawing a pattern into VRAM shows the correct image; a 640×480 VGA design produces a stable frame; UART echo works in both directions.
+
+**Status**: done on 2026-11-30. Memory files and view renderers are in `core/` (no Qt); the memory viewer and framebuffer are one panel (Memory tab), the VGA decoder, UART and ROM are components (API version 2). Building this phase fixed two engine problems: an out-of-range memory access aborted the process, and memories the design never reads were optimized away. Open: no text-mode example (a font file has to be supplied); the VGA timing is chosen, not detected; the `port` source of view descriptors is not supported.
 
 ### Phase 8 — Further development
 

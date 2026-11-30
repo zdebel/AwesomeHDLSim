@@ -22,6 +22,8 @@ struct ProjectOverview {
   std::vector<std::pair<std::string, std::string>> wires;  // from, to
   // Where blocks of the board were put, by component id or top module name.
   std::map<std::string, std::pair<double, double>> positions;
+  // The saved memory views, each as the JSON text of one.
+  std::vector<std::string> memory_views;
 };
 
 // All functions throw Error if the file cannot be read, parsed or written.
@@ -54,5 +56,11 @@ void remove_board_wire(const std::filesystem::path& project_file, const std::str
                        const std::string& to);
 void set_board_position(const std::filesystem::path& project_file, const std::string& name,
                         double x, double y);
+
+// --- Memory views. A view is a JSON object with an "id". ---
+
+// Adds the view, or replaces the one with the same id.
+void set_memory_view(const std::filesystem::path& project_file, const std::string& view);
+void remove_memory_view(const std::filesystem::path& project_file, const std::string& id);
 
 }  // namespace ahs

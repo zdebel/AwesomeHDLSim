@@ -11,6 +11,8 @@
 #include "app/simulation_controller.h"
 #include "board/board_panel.h"
 #include "editor/editor_tabs.h"
+#include "memview/memory_panel.h"
+#include "memview/terminal_panel.h"
 #include "schematic/schematic_panel.h"
 
 namespace ahs::gui {
@@ -43,6 +45,8 @@ class MainWindow : public QMainWindow {
   ProblemsPanel& problems() { return *problems_; }
   SignalsPanel& signal_values() { return *signals_; }
   QPlainTextEdit& log() { return *log_; }
+  MemoryPanel& memory() { return *memory_; }
+  TerminalPanel& terminal() { return *terminal_; }
 
  protected:
   void closeEvent(QCloseEvent* event) override;
@@ -60,6 +64,7 @@ class MainWindow : public QMainWindow {
   void step();
   void open_source(const QString& file, int line = 0, int column = 0);
   bool release_project_file();
+  void edit_memory_views(const std::function<void(const std::filesystem::path&)>& change);
   void load_top_ports(const std::filesystem::path& netlist);
   void load_simulation();
   void edit_component(const QString& id);
@@ -67,7 +72,7 @@ class MainWindow : public QMainWindow {
   void update_status();
 
   QString project_;
-  QTabWidget* views_;  // the board, the schematic and the source editors
+  QTabWidget* views_;  // board, schematic, memory and source editors
   BoardPanel* board_;
   SchematicPanel* schematic_;
   std::shared_ptr<const ComponentRegistry> components_;
@@ -76,6 +81,8 @@ class MainWindow : public QMainWindow {
   EditorTabs* editors_;
   BuildController* builder_;
   SimulationController* simulation_;
+  MemoryPanel* memory_;
+  TerminalPanel* terminal_;
   ProjectPanel* project_panel_;
   PropertiesPanel* properties_;
   SignalsPanel* signals_;

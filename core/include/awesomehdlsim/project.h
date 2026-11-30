@@ -29,6 +29,7 @@ struct Project {
   std::vector<BoardComponent> components;
   std::vector<BoardWire> wires;
   std::vector<std::string> trace;  // signal patterns to record
+  std::filesystem::path directory;  // of the project file
 };
 
 // Throws Error, naming the file. Component types and parameters are checked

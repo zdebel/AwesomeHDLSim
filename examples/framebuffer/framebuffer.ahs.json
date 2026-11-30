@@ -1,0 +1,76 @@
+{
+  "name": "framebuffer",
+  "top": "framebuffer",
+  "sources": [
+    {
+      "path": "framebuffer.sv"
+    }
+  ],
+  "board": {
+    "components": [
+      {
+        "id": "clk0",
+        "type": "clock",
+        "params": {
+          "freq_hz": 1000000
+        }
+      },
+      {
+        "id": "rst0",
+        "type": "reset",
+        "params": {
+          "duration": "2us"
+        }
+      },
+      {
+        "id": "led0",
+        "type": "led_bar",
+        "params": {
+          "count": 1,
+          "color": "green"
+        }
+      }
+    ],
+    "wires": [
+      {
+        "from": "clk0.out",
+        "to": "framebuffer.clk"
+      },
+      {
+        "from": "rst0.out",
+        "to": "framebuffer.rst"
+      },
+      {
+        "from": "framebuffer.done",
+        "to": "led0.in"
+      }
+    ]
+  },
+  "memory_views": [
+    {
+      "id": "screen",
+      "source": {
+        "kind": "debug_item",
+        "path": "framebuffer.vram"
+      },
+      "view": {
+        "type": "image",
+        "width": 64,
+        "height": 48,
+        "pixel_format": "RGB332",
+        "scale": 8
+      }
+    },
+    {
+      "id": "words",
+      "source": {
+        "kind": "debug_item",
+        "path": "framebuffer.vram"
+      },
+      "view": {
+        "type": "hex",
+        "width": 16
+      }
+    }
+  ]
+}

@@ -18,6 +18,7 @@
 
 #include "awesomehdlsim/board.h"
 #include "awesomehdlsim/design.h"
+#include "awesomehdlsim/memory_view.h"
 #include "awesomehdlsim/simulator.h"
 #include "awesomehdlsim/sources.h"
 #include "awesomehdlsim/spsc_queue.h"
@@ -51,6 +52,19 @@ struct WatchedSignal {
   std::uint32_t width = 0;
 };
 
+// Words of a memory to be copied into snapshots.
+struct MemoryRegion {
+  std::string path;
+  std::uint64_t first = 0;
+  std::uint64_t count = 0;
+};
+
+struct WatchedMemory {
+  std::string path;
+  std::uint32_t width = 0;
+  std::uint32_t depth = 0;
+};
+
 enum class RunState { Paused, Running, Failed };
 
 struct Snapshot {
@@ -67,6 +81,11 @@ struct Snapshot {
   std::vector<Value> probes;
   // In the order of SimulationRunner::components().
   std::vector<ComponentState> components;
+  std::vector<std::shared_ptr<const ComponentFrame>> frames;  // as components
+  // The regions asked for with watch_memory(): which request, and the words of
+  // each, of width 0 where there is no such memory.
+  std::uint64_t memory_set = 0;
+  std::vector<MemoryWords> memories;
   std::string message;            // why the state is Failed, or why it paused
   std::uint64_t commands = 0;     // commands processed so far
 };
@@ -97,6 +116,12 @@ class SimulationRunner {
   bool reset();
   // Simulated seconds per wall clock second; 0 runs as fast as possible.
   bool set_speed(double ratio);
+  // The memories of the design. Constant after construction.
+  const std::vector<WatchedMemory>& memories() const { return memory_list_; }
+  // Copies these regions into every snapshot, replacing the previous request.
+  // Returns the number Snapshot::memory_set will carry, or 0 if the queue is full.
+  std::uint64_t watch_memory(std::vector<MemoryRegion> regions);
+
   // Passes an action of the user to a component of the board.
   bool command_component(std::string id, ComponentCommand command);
   // Reports further signals in every snapshot, replacing the previous request.
@@ -142,9 +167,13 @@ class SimulationRunner {
     std::vector<std::string> paths;
     std::uint64_t id = 0;
   };
+  struct WatchMemory {
+    std::vector<MemoryRegion> regions;
+    std::uint64_t id = 0;
+  };
   using Command =
       std::variant<Run, Pause, StepCycles, StepEdges, StepTime, Reset, SetSpeed, Probe,
-                   ToComponent>;
+                   ToComponent, WatchMemory>;
   using Clock = std::chrono::steady_clock;
 
   struct Session {
@@ -152,6 +181,7 @@ class SimulationRunner {
     SessionInfo info;
     std::vector<Signal> watched;
     std::map<std::string, Signal> all;  // filled when first probed
+    std::map<std::string, MemoryInfo> memories;
   };
 
   Session make_session();
@@ -168,6 +198,7 @@ class SimulationRunner {
   std::vector<WatchedSignal> signals_;
   bool has_clock_ = false;
   std::vector<Board::ComponentInfo> components_;
+  std::vector<WatchedMemory> memory_list_;
 
   std::mutex message_mutex_;  // guards messages_
   Messages messages_;
@@ -190,9 +221,12 @@ class SimulationRunner {
   std::uint64_t probe_set_ = 0;
   std::vector<std::optional<Signal>> probed_;
   std::vector<InstanceId> probe_instances_;  // to refresh before reading
+  std::vector<MemoryRegion> regions_;
+  std::uint64_t memory_set_ = 0;
 
   std::uint64_t sent_ = 0;  // command thread only
   std::uint64_t probes_sent_ = 0;
+  std::uint64_t memories_sent_ = 0;
   SpscQueue<Command, 256> commands_;
   std::counting_semaphore<> wake_{0};
   TripleBuffer<Snapshot> snapshots_;
