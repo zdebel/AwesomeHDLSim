@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "awesomehdlsim/board.h"
 #include "awesomehdlsim/design.h"
 #include "awesomehdlsim/error.h"
 #include "awesomehdlsim/sources.h"
@@ -215,6 +216,32 @@ TEST_CASE("processes on both clock edges", "[designs]") {
       compare(half, "after the edge");
     }
   }
+}
+
+// A real multiplexed display driver on the board components.
+TEST_CASE("a multiplexed display shows both digits of a running design", "[designs]") {
+  Loaded d("scan_test");
+  const Project project = load_project(std::string(PROJECT_DIR) + "/scan_test.ahs.json");
+  Board board(d.sim, project, d.root, ComponentRegistry::load_default());
+  CHECK(board.unconnected().empty());
+  auto segments = [&](std::size_t digit) {
+    std::vector<ComponentState> states;
+    board.snapshot(states);
+    unsigned bits = 0;
+    for (unsigned i = 0; i < 8; ++i)
+      bits |= static_cast<unsigned>(states.at(2).at(digit * 8 + i) == 1) << i;
+    return bits;
+  };
+  // 1 MHz: the high digit counts every 4096 us.
+  d.sim.run_until(3 * 4096 * kMicrosecond + 100 * kMicrosecond);
+  CHECK(segments(0) == 0x4f);  // "3" on the left
+  CHECK(segments(1) == 0x07);  // "7" on the right
+  board.command("button0", {"press", 1});
+  d.sim.run_until(d.sim.now() + 100 * kMicrosecond);
+  // Held in reset the scan stands still on the right digit; the left one fades.
+  CHECK(segments(0) == 0);
+  CHECK(segments(1) == 0x07);
+  board.command("button0", {"press", 0});
 }
 
 TEST_CASE("internal signals are found by hierarchical path", "[designs]") {

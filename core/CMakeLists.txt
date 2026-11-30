@@ -1,4 +1,6 @@
 add_library(ahs_core STATIC
+  src/board.cpp
+  src/components.cpp
   src/design.cpp
   src/library.cpp
   src/project.cpp
@@ -13,3 +15,7 @@ target_link_libraries(ahs_core
   PUBLIC ahs::sdk Threads::Threads
   PRIVATE nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 target_compile_options(ahs_core PRIVATE ${AHS_WARNINGS})
+# Where the built-in components are found, until there is an install step.
+target_compile_definitions(ahs_core PRIVATE
+  AHS_COMPONENT_DIR="${CMAKE_BINARY_DIR}/components")
+add_dependencies(ahs_core ahs_components)

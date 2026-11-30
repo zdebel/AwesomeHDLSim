@@ -40,7 +40,8 @@ void SimulationController::poll() {
   if (messages.dropped) Q_EMIT messages_dropped(messages.dropped);
   if (s.state == state_.state && s.time == state_.time && s.commands == state_.commands &&
       s.message == state_.message && s.cycles_per_second == state_.cycles_per_second &&
-      s.values == state_.values && s.probe_set == state_.probe_set && s.probes == state_.probes)
+      s.values == state_.values && s.probe_set == state_.probe_set && s.probes == state_.probes &&
+      s.components == state_.components)
     return;
   state_ = s;
   Q_EMIT updated();
@@ -60,6 +61,10 @@ void SimulationController::step_edges(std::uint64_t count) {
 }
 void SimulationController::step_time(Time duration) {
   if (runner_) runner_->step_time(duration);
+}
+void SimulationController::command_component(const QString& id,
+                                             const ComponentCommand& command) {
+  if (runner_) runner_->command_component(id.toStdString(), command);
 }
 void SimulationController::reset() {
   if (runner_) runner_->reset();

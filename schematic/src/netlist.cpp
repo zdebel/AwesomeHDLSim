@@ -224,6 +224,15 @@ std::string Netlist::title(const std::string& module) {
   return dollar == 0 || dollar == std::string::npos ? module : module.substr(0, dollar);
 }
 
+std::vector<Port> Netlist::ports(const std::string& module) const {
+  std::vector<Port> result;
+  const auto it = data_->modules.find(module);
+  if (it == data_->modules.end()) return result;
+  for (const RawPort& p : it->second.ports)
+    result.push_back({p.name, p.output, static_cast<std::uint32_t>(p.bits.size())});
+  return result;
+}
+
 std::size_t Netlist::cell_count(const std::string& module) const {
   const auto it = data_->modules.find(module);
   if (it == data_->modules.end()) return 0;

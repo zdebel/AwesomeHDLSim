@@ -30,12 +30,22 @@ JSON; `//` comments are allowed. Relative paths start at the project file's dire
       { "id": "rst0", "type": "reset", "params": { "duration": "100ns", "active_low": false } }
     ],
     "wires": [
-      { "from": "clk0.out", "to": "top.clk" }
+      { "from": "clk0.out", "to": "top.clk" },
+      { "from": "sw0.out", "to": "top.mode[2]" },       // one bit of an input
+      { "from": "top.leds[7:4]", "to": "led0.in" }      // part of an output
     ]
   },
   "trace": ["top.*"]                     // default signals for ahs-run --vcd
 }
 ```
+
+## Board wires
+
+A wire goes from an output (of a component or of the top module) to an input (of a component or
+of the top module); widths must match. `name.port[high:low]` or `name.port[bit]` selects bits.
+Each input bit has at most one driver. The top module cannot be wired to itself on the board.
+Components and their parameters are listed in the README. The GUI keeps the positions of the
+blocks under `"layout": { "board": { ... } }`.
 
 ## Mixing languages
 

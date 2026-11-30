@@ -24,10 +24,6 @@ struct PortRef {
   int port;
 };
 
-// Order of events that fall on the same instant. All data events are applied and
-// settled before any clock event, so a register sampling on that edge sees them.
-enum class EventKind { Data = 0, Clock = 1 };
-
 // A readable signal or port, identified by its hierarchical path.
 struct Signal {
   struct Part {
@@ -98,6 +94,10 @@ class Simulator {
   // Sets an input port that has no driver. Takes effect at the next settle().
   void poke(PortRef input, const Value& value);
   Value read(PortRef port) const;
+
+  // Keeps an object alive until after pending events and observers are gone:
+  // whoever schedules code of a plugin passes the plugin here.
+  void retain(std::shared_ptr<const void> object) { retained_.push_back(std::move(object)); }
 
   Time now() const { return now_; }
   // Time of the earliest pending event.
@@ -192,6 +192,7 @@ class Simulator {
                                 const std::vector<InstanceId>& busy) const;
   void notify();
 
+  std::vector<std::shared_ptr<const void>> retained_;  // first: destroyed last
   std::vector<Instance> instances_;
   std::vector<Net> nets_;
   std::vector<Source> sources_;

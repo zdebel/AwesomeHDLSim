@@ -2,6 +2,7 @@
 // the display rate.
 #pragma once
 #include <QObject>
+#include <QString>
 #include <QTimer>
 #include <memory>
 
@@ -29,6 +30,7 @@ class SimulationController : public QObject {
   void step_edges(std::uint64_t count);
   void step_time(Time duration);
   void reset();
+  void command_component(const QString& id, const ComponentCommand& command);
   // Kept across load().
   void set_speed(double ratio);
   // The signals whose values state().probes carries once state().probe_set is

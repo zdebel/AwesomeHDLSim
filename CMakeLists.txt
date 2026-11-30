@@ -27,6 +27,7 @@ include(cmake/Dependencies.cmake)
 enable_testing()
 
 add_subdirectory(sdk)
+add_subdirectory(components)
 add_subdirectory(core)
 add_subdirectory(compiler)
 add_subdirectory(schematic)

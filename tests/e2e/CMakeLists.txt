@@ -11,7 +11,7 @@ if(CMAKE_GENERATOR MATCHES "Ninja")
 endif()
 
 foreach(name blinky ram hier hier_flat comb comb_flat race race_flat pipe pipe_flat
-        deep deep_flat mixed mixed_flat glitch glitch_flat ddr ddr_flat dual dual_flat loop)
+        deep deep_flat mixed mixed_flat glitch glitch_flat ddr ddr_flat dual dual_flat scan_test loop)
   add_test(NAME e2e.build.${name}
     COMMAND ahs-run ${projects}/${name}.ahs.json --build --cache ${designs}/${name})
   set_tests_properties(e2e.build.${name} PROPERTIES
@@ -23,6 +23,7 @@ target_link_libraries(ahs-e2e-tests PRIVATE ahs::core ahs::compiler Catch2::Catc
 target_compile_options(ahs-e2e-tests PRIVATE ${AHS_WARNINGS})
 target_compile_definitions(ahs-e2e-tests PRIVATE
   DESIGN_DIR="${designs}"
+  PROJECT_DIR="${projects}"
   HDL_DIR="${PROJECT_SOURCE_DIR}/tests/hdl"
   WORK_DIR="${CMAKE_CURRENT_BINARY_DIR}/work")
 

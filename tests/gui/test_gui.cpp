@@ -2,6 +2,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QListWidget>
+#include <QSpinBox>
+#include <QTabWidget>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -72,6 +75,20 @@ const char* const kBlinkyProject = R"({
     ]
   }
 })";
+
+// Adds lit LEDs and a switch, for the screenshot. Returns the id of the LEDs.
+QString add_leds_and_switch(BoardPanel& board) {
+  const QString bar = board.add_component("led_bar");
+  const QString sw = board.add_component("switch", QPointF(20, 300));
+  board.set_parameter(bar, "count", "8");
+  board.set_parameter(bar, "color", "green");
+  board.set_parameter(sw, "on", "true");
+  for (const QString& other : board.component_ids())
+    if (other != bar &&
+        board.block(other)->sceneBoundingRect().intersects(board.block(bar)->sceneBoundingRect()))
+      return QString();
+  return board.connect_ends("counter.q", bar + ".in") ? bar : QString();
+}
 
 }  // namespace
 
@@ -352,6 +369,181 @@ class GuiTest : public QObject {
 
     QVERIFY(window.close_project());
     QCOMPARE(schematic.instance_path(), QString());
+  }
+
+  // Acceptance of phase 6: a counter on a 7-segment display with a reset
+  // button, put together entirely through the interface, running in real time.
+  void aBoardIsAssembledInTheGui() {
+    if (!AHS_GUI_HDL_TESTS) QSKIP("needs the HDL toolchain");
+    const QString dir = QStringLiteral(WORK_DIR "/board");
+    write(dir + "/counter.sv", read(QStringLiteral(HDL_DIR "/counter.sv")));
+    const QString project = dir + "/board.ahs.json";
+
+    MainWindow window;
+    window.resize(1400, 900);
+    window.show();
+    BoardPanel& board = window.board();
+    SimulationController& sim = window.simulation();
+    QVERIFY(window.new_project(project));
+    window.add_files({dir + "/counter.sv"});
+    window.set_top_module("counter");
+    QCOMPARE(board.palette_list()->count(), 6);
+    QSignalSpy finished(&window.builder(), &BuildController::finished);
+    window.build();
+    QVERIFY(finished.wait(kBuildTimeout));
+    QVERIFY2(sim.loaded(), qPrintable(window.log().toPlainText()));
+    auto* tabs = qobject_cast<QTabWidget*>(window.centralWidget());
+    QVERIFY(tabs);
+    tabs->setCurrentWidget(&board);
+    QVERIFY(board.block("counter"));
+
+    // --- Components: from the palette and by dropping. ---
+    const QString clock = board.add_component("clock", QPointF(20, 30));
+    const QString button = board.add_component("button", QPointF(20, 170));
+    Q_EMIT board.palette_list()->itemDoubleClicked(board.palette_list()->findItems(
+        "7-segment display", Qt::MatchExactly).value(0));
+    QCOMPARE(board.component_ids().size(), 3);
+    const QString display = board.component_ids().at(2);
+    QCOMPARE(clock, QStringLiteral("clk0"));
+    QCOMPARE(button, QStringLiteral("button0"));
+
+    // --- Parameters through the property editors. ---
+    Q_EMIT board.component_selected(display);
+    auto* digits = qobject_cast<QSpinBox*>(window.properties().editor("digits"));
+    QVERIFY(digits);
+    digits->setValue(2);
+    // A parameter as the project file has it, empty if not written there.
+    auto parameter = [&](const char* name) {
+      const ahs::ParamTexts texts = board.parameter_texts(display);
+      const auto it = texts.find(name);
+      return it == texts.end() ? std::string() : it->second;
+    };
+    QTRY_COMPARE(parameter("digits"), std::string("2"));
+    auto* mode = qobject_cast<QComboBox*>(window.properties().editor("mode"));
+    QVERIFY(mode);
+    mode->setCurrentText("hex");
+    QTRY_COMPARE(parameter("mode"), std::string("hex"));
+    QVERIFY(board.set_parameter(clock, "freq_hz", "1000"));
+    const int problems = window.problems().topLevelItemCount();
+    QVERIFY(!board.set_parameter(clock, "freq_hz", "fast"));
+    QCOMPARE(window.problems().topLevelItemCount(), problems + 1);
+
+    // --- Wiring: one wire drawn with the mouse, the others through the API. ---
+    QGraphicsView* view = board.view();
+    auto at = [&](const QString& name, const QString& port) {
+      const auto p = board.pin_position(name, port);
+      return view->mapFromScene(p.value_or(QPointF(-1000, -1000)));
+    };
+    auto drag = [&](const QPoint& from, const QPoint& to) {
+      QTest::mousePress(view->viewport(), Qt::LeftButton, {}, from);
+      QMouseEvent move(QEvent::MouseMove, to, view->viewport()->mapToGlobal(to), Qt::NoButton,
+                       Qt::LeftButton, Qt::NoModifier);
+      QApplication::sendEvent(view->viewport(), &move);
+      QTest::mouseRelease(view->viewport(), Qt::LeftButton, {}, to);
+    };
+    drag(at(clock, "out"), at("counter", "clk"));
+    QTRY_COMPARE(board.wire_count(), 1);
+    // Drawn backwards, from the input to the output.
+    drag(at("counter", "rst"), at(button, "out"));
+    QTRY_COMPARE(board.wire_count(), 2);
+    QVERIFY(board.connect_ends("counter.q", display + ".value"));
+    QCOMPARE(board.wire_count(), 3);
+    for (const QString& a : board.component_ids())
+      for (const QString& b : board.component_ids())
+        if (a != b)
+          QVERIFY(!board.block(a)->sceneBoundingRect().intersects(
+              board.block(b)->sceneBoundingRect()));
+    QVERIFY(!board.connect_ends("counter.q", display + ".value"));  // already driven
+    QVERIFY(!board.connect_ends(clock + ".out", button + ".out"));   // two outputs
+    QCOMPARE(board.wire_count(), 3);
+
+    // --- A narrow signal into a wide input asks which bit. ---
+    const QString leds = board.add_component("led_bar", QPointF(420, 260));
+    QVERIFY(board.set_parameter(leds, "count", "4"));
+    int asked = 0;
+    board.ask_bit = [&](const QString&, int suggested, int) {
+      ++asked;
+      return std::optional<int>(suggested);
+    };
+    QVERIFY(board.connect_ends(clock + ".out", leds + ".in"));
+    QVERIFY(board.connect_ends(button + ".out", leds + ".in"));
+    QCOMPARE(asked, 2);
+    QVERIFY(read(project).contains("led0.in[1]"));
+    QVERIFY(board.remove_component(leds));
+    QCOMPARE(board.wire_count(), 3);
+
+    // --- Run in real time; the button resets the counter. ---
+    QVERIFY2(sim.loaded(), qPrintable(window.log().toPlainText()));
+    QComboBox* speed = nullptr;
+    for (QComboBox* box : window.findChildren<QComboBox*>())
+      if (box->findText("real time") >= 0) speed = box;
+    QVERIFY(speed);
+    speed->setCurrentText("real time");
+    sim.run();
+    QElapsedTimer wall;
+    wall.start();
+    QTRY_VERIFY(sim.state().cycles >= 300);
+    // 300 cycles of 1 kHz take 0.3 s: not much faster, nor much slower.
+    QVERIFY2(wall.elapsed() > 200 && wall.elapsed() < 3000,
+             qPrintable(QString::number(wall.elapsed())));
+    QTRY_VERIFY(board.state_of(display).size() == 16);
+    const QByteArray shot = qgetenv("AHS_GUI_SCREENSHOT");
+    if (!shot.isEmpty()) {
+      QTest::qWait(150);
+      QString name = QString::fromLocal8Bit(shot);
+      name.replace(".png", "-board.png");
+      QVERIFY(window.grab().save(name));
+    }
+
+    // Hold the button with the mouse: the display shows 00 while it is held.
+    const auto cap = board.block(button)->mapToScene(
+        board.block(button)->boundingRect().center() + QPointF(-0.0, 8));
+    QPoint press = view->mapFromScene(cap);
+    QTest::mousePress(view->viewport(), Qt::LeftButton, {}, press);
+    QTRY_COMPARE(window.signal_values().value_of(button + ".out"), QStringLiteral("1"));
+    QTRY_COMPARE(window.signal_values().value_of("counter.q"), QStringLiteral("0x00"));
+    QTest::mouseRelease(view->viewport(), Qt::LeftButton, {}, press);
+    QTRY_COMPARE(window.signal_values().value_of(button + ".out"), QStringLiteral("0"));
+    QTRY_VERIFY(window.signal_values().value_of("counter.q") != "0x00");
+
+    // --- Editing while running restarts the simulation, still running. ---
+    QVERIFY(board.set_parameter(clock, "freq_hz", "2000"));
+    QTRY_VERIFY(sim.state().state == RunState::Running);
+    sim.pause();
+    QTRY_VERIFY(sim.state().state == RunState::Paused);
+
+    // --- Deleting a wire with the keyboard; positions are kept. ---
+    for (QGraphicsItem* item : view->scene()->items())
+      item->setSelected(item->toolTip().startsWith(button + ".out"));
+    QTest::keyClick(view, Qt::Key_Delete);
+    QCOMPARE(board.wire_count(), 2);
+    QVERIFY(board.connect_ends(button + ".out", "counter.rst"));
+    QGraphicsItem* block = board.block(display);
+    const QPoint grab = view->mapFromScene(block->mapToScene(QPointF(8, 8)));
+    drag(grab, grab + QPoint(0, 90));
+    QTRY_VERIFY(read(project).contains(("\"" + display + "\": [").toUtf8()));
+
+    if (!shot.isEmpty()) {
+      const QString bar = add_leds_and_switch(board);
+      QVERIFY(!bar.isEmpty());
+      sim.run();
+      QTRY_VERIFY(sim.state().cycles > 300);
+      QTest::qWait(200);
+      QString name = QString::fromLocal8Bit(shot);
+      name.replace(".png", "-all.png");
+      QVERIFY(window.grab().save(name));
+      QVERIFY(board.remove_component(bar));
+      QVERIFY(board.remove_component("sw0"));
+      sim.pause();
+    }
+
+    // --- All of it is in the project file. ---
+    QVERIFY(window.close_project());
+    MainWindow again;
+    QVERIFY(again.open_project(project));
+    QCOMPARE(again.board().component_ids(), QStringList({clock, button, display}));
+    QCOMPARE(again.board().wire_count(), 3);
+    QVERIFY(again.board().block("counter"));  // ports of the last build
   }
 
   void buildRunStepAndFixAnError() {

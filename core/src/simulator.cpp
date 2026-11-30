@@ -383,6 +383,9 @@ std::vector<Signal> Simulator::signals() {
     }
   }
   for (SourceId id = 0; id < sources_.size(); ++id) {
+    // Nets named "board:..." only join wires on the board; their signal is the
+    // port they drive.
+    if (nets_[sources_[id].net].name.starts_with("board:")) continue;
     Signal s;
     s.path = nets_[sources_[id].net].name;
     s.width = sources_[id].value.width();

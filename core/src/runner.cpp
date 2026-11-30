@@ -8,6 +8,7 @@
 #include "awesomehdlsim/error.h"
 #include "awesomehdlsim/project.h"
 
+
 namespace ahs {
 
 namespace {
@@ -21,6 +22,8 @@ constexpr auto kPublishInterval = 15ms;
 constexpr auto kRateInterval = 500ms;
 // Time steps between looks at the wall clock.
 constexpr int kBatch = 64;
+// How long, in wall clock seconds, a viewer perceives as one moment.
+constexpr double kMoment = 0.03;
 
 constexpr Time kForever = std::numeric_limits<Time>::max();
 
@@ -34,7 +37,9 @@ std::uint64_t add_saturated(std::uint64_t a, std::uint64_t b) {
 }  // namespace
 
 SessionFactory project_session(const std::filesystem::path& manifest,
-                               const std::filesystem::path& project_file) {
+                               const std::filesystem::path& project_file,
+                               std::shared_ptr<const ComponentRegistry> registry) {
+  if (!registry) registry = ComponentRegistry::load_default();
   // Read once: a reset restarts the same design even if the files have changed.
   auto project = std::make_shared<const Project>(load_project(project_file));
   auto design = std::make_shared<const Design>(load_design(manifest));
@@ -47,15 +52,14 @@ SessionFactory project_session(const std::filesystem::path& manifest,
   for (const auto& entry : design->modules)
     loaded->push_back(libraries->load(entry.second.library));
 
-  return [project, design, libraries, loaded](Simulator& simulator) {
+  return [project, design, libraries, loaded, registry](Simulator& simulator) {
     const InstanceId root = elaborate(simulator, *design, *libraries);
-    build_board(simulator, *project, root);
     SessionInfo info;
-    for (const BoardComponent& c : project->components) {
-      info.watch.push_back(c.id + ".out");
-      if (!info.clock)
-        if (const auto* clock = std::get_if<ClockParams>(&c.params)) info.clock = *clock;
-    }
+    info.board = std::make_shared<Board>(simulator, *project, root, registry);
+    info.clock = info.board->reference_clock();
+    for (const Board::ComponentInfo& c : info.board->components())
+      for (const ComponentPort& p : c.ports)
+        if (p.output) info.watch.push_back(c.id + "." + p.name);
     for (const Signal& s : simulator.signals())
       if (s.is_port && s.instance == root) info.watch.push_back(s.path);
     return info;
@@ -66,6 +70,7 @@ SimulationRunner::SimulationRunner(SessionFactory factory) : factory_(std::move(
   session_ = make_session();
   for (const Signal& s : session_.watched) signals_.push_back({s.path, s.width});
   has_clock_ = session_.info.clock.has_value();
+  if (session_.info.board) components_ = session_.info.board->components();
   publish();
   thread_ = std::jthread([this](std::stop_token stop) { thread_main(stop); });
 }
@@ -117,6 +122,9 @@ bool SimulationRunner::step_edges(std::uint64_t count) { return send(StepEdges{c
 bool SimulationRunner::step_time(Time duration) { return send(StepTime{duration}); }
 bool SimulationRunner::reset() { return send(Reset{}); }
 bool SimulationRunner::set_speed(double ratio) { return send(SetSpeed{ratio}); }
+bool SimulationRunner::command_component(std::string id, ComponentCommand command) {
+  return send(ToComponent{std::move(id), std::move(command)});
+}
 std::uint64_t SimulationRunner::probe(std::vector<std::string> paths) {
   if (!send(Probe{std::move(paths), probes_sent_ + 1})) return 0;
   return ++probes_sent_;
@@ -186,6 +194,16 @@ void SimulationRunner::apply(const Command& command) {
   }
   // A failed simulation is in an undefined state until it is reset.
   if (state_ == RunState::Failed) return;
+  if (const auto* action = std::get_if<ToComponent>(&command)) {
+    if (session_.info.board) {
+      try {
+        session_.info.board->command(action->id, action->command);
+      } catch (const std::exception& e) {
+        fail(e.what());
+      }
+    }
+    return;
+  }
 
   if (std::holds_alternative<Pause>(command)) {
     state_ = RunState::Paused;
@@ -291,6 +309,17 @@ void SimulationRunner::publish() {
   for (InstanceId id : probe_instances_) sim.refresh(id);
   for (const std::optional<Signal>& signal : probed_)
     s.probes.push_back(signal ? sim.read(*signal) : Value());
+  s.components.clear();
+  if (session_.info.board) {
+    // Running continuously, components blend what changes faster than the eye;
+    // standing still or stepping, they show the present.
+    double blend = 0;
+    if (state_ == RunState::Running && !target_)
+      blend = (speed_ > 0 ? speed_ : time_per_second_) * kMoment;
+    session_.info.board->set_visual_window(
+        static_cast<Time>(blend * static_cast<double>(kSecond)));
+    session_.info.board->snapshot(s.components);
+  }
   s.message = message_;
   s.commands = commands_done_;
   snapshots_.publish();

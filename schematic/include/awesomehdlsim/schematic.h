@@ -82,6 +82,8 @@ class Netlist {
   std::string child_module(const std::string& module, const std::string& instance) const;
   // The HDL name of a module ("counter" for "counter$top.u_a").
   static std::string title(const std::string& module);
+  // The ports of a module.
+  std::vector<Port> ports(const std::string& module) const;
   // Logic primitives in the module.
   std::size_t cell_count(const std::string& module) const;
 

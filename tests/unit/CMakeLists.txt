@@ -1,5 +1,6 @@
 add_executable(ahs-unit-tests
   test_basics.cpp
+  test_board.cpp
   test_compiler.cpp
   test_design.cpp
   test_library.cpp

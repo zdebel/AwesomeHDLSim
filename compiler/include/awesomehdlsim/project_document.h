@@ -3,7 +3,9 @@
 // completed. Writing keeps unknown keys and their order but drops comments.
 #pragma once
 #include <filesystem>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ahs {
@@ -17,6 +19,9 @@ struct ProjectOverview {
     std::vector<std::pair<std::string, std::string>> params;
   };
   std::vector<Component> components;
+  std::vector<std::pair<std::string, std::string>> wires;  // from, to
+  // Where blocks of the board were put, by component id or top module name.
+  std::map<std::string, std::pair<double, double>> positions;
 };
 
 // All functions throw Error if the file cannot be read, parsed or written.
@@ -32,5 +37,22 @@ void add_project_sources(const std::filesystem::path& project_file,
 void remove_project_source(const std::filesystem::path& project_file,
                            const std::filesystem::path& file);
 void set_project_top(const std::filesystem::path& project_file, const std::string& top);
+
+// --- The board. Parameter values are texts; numbers and booleans are written as
+// such. ---
+
+void add_board_component(const std::filesystem::path& project_file, const std::string& id,
+                         const std::string& type,
+                         const std::vector<std::pair<std::string, std::string>>& params);
+// Removes the component, its wires and its position.
+void remove_board_component(const std::filesystem::path& project_file, const std::string& id);
+void set_board_parameter(const std::filesystem::path& project_file, const std::string& id,
+                         const std::string& name, const std::string& value);
+void add_board_wire(const std::filesystem::path& project_file, const std::string& from,
+                    const std::string& to);
+void remove_board_wire(const std::filesystem::path& project_file, const std::string& from,
+                       const std::string& to);
+void set_board_position(const std::filesystem::path& project_file, const std::string& name,
+                        double x, double y);
 
 }  // namespace ahs

@@ -3,8 +3,9 @@
 A Verilog/VHDL simulator with a Qt GUI. See [PLAN.md](PLAN.md) for the design and phases.
 
 Status: phases 1 (proof of concept, see [docs/phase1-spike.md](docs/phase1-spike.md)),
-2 (simulation engine), 3 (compiler), 4 (GUI) and 5 (schematic) are done: projects are built and
-simulated with `ahs-run` or in the application `ahs-gui`. Linux only for now.
+2 (simulation engine), 3 (compiler), 4 (GUI), 5 (schematic) and 6 (components and board) are
+done: projects are built and simulated with `ahs-run` or in the application `ahs-gui`. Linux
+only for now.
 
 ## Building (Linux or WSL)
 
@@ -57,6 +58,34 @@ to go to its source line. The toolchain can also be set under File → Settings.
 
 New projects and adding or removing files rewrite the project file, which drops its comments.
 
+### Board
+
+The Board tab is the testbench: the top module and the components around it.
+
+- Drag a component from the list onto the board, or double-click it. Drag from pin to pin to
+  wire it; when the widths differ you are asked which bits to use. Select a wire or a
+  component and press Delete to remove it.
+- Select a component to edit its parameters in the Properties panel.
+- While a simulation is loaded: hold the red cap of a button, click a switch. Drag a block by
+  its frame or title.
+- Every change is written to the project file at once and restarts a loaded simulation.
+
+To start from nothing: New Project, Project → Add Files, Project → Set Top Module, Build, then
+place and wire components.
+
+| Component (`type`) | Ports | Parameters |
+|---|---|---|
+| Clock (`clock`) | `out` | `freq_hz`, `duty`, `phase` |
+| Power-on reset (`reset`) | `out` | `duration`, `active_low` |
+| Push button (`button`) | `out` | `active_low`, `bounce` |
+| Switch (`switch`) | `out` | `on`, `active_low`, `bounce` |
+| LEDs (`led_bar`) | `in[count]` | `count`, `color`, `active_low` |
+| 7-segment (`seven_segment`) | `seg[8]`, `sel[digits]`, or `value[4·digits]` in hex mode | `digits`, `mode` (`segments`, `hex`), `active_low`, `persistence` |
+
+LED brightness is the share of time lit over what looks like one moment at the current speed;
+paused or stepping, LEDs show the present level. Components are plugins in `build/components/`
+(`AHS_COMPONENT_DIR` overrides it).
+
 ### Schematic
 
 After a build the Schematic tab shows the top module: child instances, operators, registers and
@@ -89,5 +118,5 @@ build/cli/ahs-run tests/e2e/projects/hier.ahs.json --build --cache build/demo \
 `~/tools/oss-cad-suite`), the C++ compiler through `CXX` (default `c++`). It compiles
 modules against headers in this source tree.
 
-The project file is described in [docs/project-file.md](docs/project-file.md). The board
-can currently use the `clock` and `reset` components.
+The project file is described in [docs/project-file.md](docs/project-file.md). `ahs-run`
+runs the board's components too; buttons and switches stay as the project sets them.

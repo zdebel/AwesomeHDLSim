@@ -16,6 +16,7 @@
 #include <variant>
 #include <vector>
 
+#include "awesomehdlsim/board.h"
 #include "awesomehdlsim/design.h"
 #include "awesomehdlsim/simulator.h"
 #include "awesomehdlsim/sources.h"
@@ -30,6 +31,8 @@ struct SessionInfo {
   std::optional<ClockParams> clock;
   // Paths of the signals whose values every snapshot carries.
   std::vector<std::string> watch;
+  // The board, if there is one: snapshots carry the states of its components.
+  std::shared_ptr<Board> board = nullptr;
 };
 
 // Sets up a design in an empty simulator. Called for the first run and for every
@@ -37,9 +40,11 @@ struct SessionInfo {
 using SessionFactory = std::function<SessionInfo(Simulator&)>;
 
 // The factory for a built project: elaborates the manifest, builds the board and
-// watches the top module's ports and the component outputs.
+// watches the top module's ports and the component outputs. The registry
+// defaults to the built-in components.
 SessionFactory project_session(const std::filesystem::path& manifest,
-                               const std::filesystem::path& project_file);
+                               const std::filesystem::path& project_file,
+                               std::shared_ptr<const ComponentRegistry> registry = nullptr);
 
 struct WatchedSignal {
   std::string path;
@@ -60,6 +65,8 @@ struct Snapshot {
   // width 0 where there is no such signal.
   std::uint64_t probe_set = 0;
   std::vector<Value> probes;
+  // In the order of SimulationRunner::components().
+  std::vector<ComponentState> components;
   std::string message;            // why the state is Failed, or why it paused
   std::uint64_t commands = 0;     // commands processed so far
 };
@@ -76,6 +83,7 @@ class SimulationRunner {
   // Constant after construction.
   const std::vector<WatchedSignal>& signals() const { return signals_; }
   bool has_clock() const { return has_clock_; }
+  const std::vector<Board::ComponentInfo>& components() const { return components_; }
 
   // Commands, all from one thread. They return false if the command queue is
   // full. They take effect between time steps.
@@ -89,6 +97,8 @@ class SimulationRunner {
   bool reset();
   // Simulated seconds per wall clock second; 0 runs as fast as possible.
   bool set_speed(double ratio);
+  // Passes an action of the user to a component of the board.
+  bool command_component(std::string id, ComponentCommand command);
   // Reports further signals in every snapshot, replacing the previous request.
   // Returns the number Snapshot::probe_set will carry, or 0 if the queue is full.
   std::uint64_t probe(std::vector<std::string> paths);
@@ -124,12 +134,17 @@ class SimulationRunner {
   struct SetSpeed {
     double ratio;
   };
+  struct ToComponent {
+    std::string id;
+    ComponentCommand command;
+  };
   struct Probe {
     std::vector<std::string> paths;
     std::uint64_t id = 0;
   };
   using Command =
-      std::variant<Run, Pause, StepCycles, StepEdges, StepTime, Reset, SetSpeed, Probe>;
+      std::variant<Run, Pause, StepCycles, StepEdges, StepTime, Reset, SetSpeed, Probe,
+                   ToComponent>;
   using Clock = std::chrono::steady_clock;
 
   struct Session {
@@ -152,6 +167,7 @@ class SimulationRunner {
   SessionFactory factory_;
   std::vector<WatchedSignal> signals_;
   bool has_clock_ = false;
+  std::vector<Board::ComponentInfo> components_;
 
   std::mutex message_mutex_;  // guards messages_
   Messages messages_;

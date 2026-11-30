@@ -9,6 +9,7 @@
 #include "app/build_controller.h"
 #include "app/panels.h"
 #include "app/simulation_controller.h"
+#include "board/board_panel.h"
 #include "editor/editor_tabs.h"
 #include "schematic/schematic_panel.h"
 
@@ -33,6 +34,9 @@ class MainWindow : public QMainWindow {
   const QString& project_file() const { return project_; }
   EditorTabs& editors() { return *editors_; }
   SchematicPanel& schematic() { return *schematic_; }
+  BoardPanel& board() { return *board_; }
+  PropertiesPanel& properties() { return *properties_; }
+  void set_top_module(const QString& top);
   BuildController& builder() { return *builder_; }
   SimulationController& simulation() { return *simulation_; }
   ProjectPanel& project_panel() { return *project_panel_; }
@@ -55,12 +59,20 @@ class MainWindow : public QMainWindow {
   void build_finished(const BuildOutcome& outcome);
   void step();
   void open_source(const QString& file, int line = 0, int column = 0);
+  bool release_project_file();
+  void load_top_ports(const std::filesystem::path& netlist);
+  void load_simulation();
+  void edit_component(const QString& id);
   void update_actions();
   void update_status();
 
   QString project_;
-  QTabWidget* views_;  // the schematic and the source editors
+  QTabWidget* views_;  // the board, the schematic and the source editors
+  BoardPanel* board_;
   SchematicPanel* schematic_;
+  std::shared_ptr<const ComponentRegistry> components_;
+  std::filesystem::path manifest_;  // of the last successful build, or empty
+  QString edited_component_;
   EditorTabs* editors_;
   BuildController* builder_;
   SimulationController* simulation_;
@@ -72,7 +84,7 @@ class MainWindow : public QMainWindow {
   QDockWidget* problems_dock_;
   QDockWidget* log_dock_;
 
-  QAction *new_, *open_, *close_, *add_, *save_, *save_all_, *settings_, *quit_;
+  QAction *new_, *open_, *close_, *add_, *top_, *save_, *save_all_, *settings_, *quit_;
   QAction *build_, *cancel_, *run_, *pause_, *step_, *reset_;
   QSpinBox* step_count_;
   QComboBox* step_unit_;

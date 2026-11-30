@@ -3,9 +3,11 @@
 #include <QList>
 #include <QPair>
 #include <QTreeWidget>
+#include <functional>
 #include <vector>
 
 #include "awesomehdlsim/compiler.h"
+#include "awesomehdlsim/components.h"
 #include "awesomehdlsim/design.h"
 #include "awesomehdlsim/project_document.h"
 #include "awesomehdlsim/runner.h"
@@ -20,6 +22,12 @@ class PropertiesPanel : public QTreeWidget {
  public:
   explicit PropertiesPanel(QWidget* parent = nullptr);
   void show_properties(const Properties& properties);
+  // Editors for the parameters of a component, built from their description.
+  // `change` is called with the name and new text of an edited one.
+  void show_editor(const QString& id, const ComponentType& type, const ParamTexts& texts,
+                   std::function<void(const QString& name, const QString& value)> change);
+  // The editor widget of a parameter, or null (for the tests).
+  QWidget* editor(const QString& name) const;
 };
 
 // Project files, board components and the instance hierarchy of the last build.

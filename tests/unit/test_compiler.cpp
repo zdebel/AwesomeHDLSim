@@ -381,3 +381,35 @@ TEST_CASE("a project file can be created and edited") {
   CHECK_THROWS_AS(read_project_overview(dir.write("bad.ahs.json", "[")), Error);
   CHECK_THROWS_AS(read_project_overview(dir.path / "missing"), Error);
 }
+
+TEST_CASE("the board of a project can be edited") {
+  const Directory dir("board-document");
+  const fs::path file = dir.path / "p.ahs.json";
+  create_project(file);
+  add_board_component(file, "clk0", "clock", {{"freq_hz", "1000"}});
+  add_board_component(file, "led1", "led_bar", {});
+  add_board_component(file, "led10", "led_bar", {});
+  add_board_wire(file, "clk0.out", "led1.in");
+  add_board_wire(file, "clk0.out", "led10.in");
+  set_board_parameter(file, "led1", "color", "green");
+  set_board_parameter(file, "led1", "active_low", "true");
+  set_board_position(file, "led1", 10.6, -4);
+  CHECK_THROWS_AS(set_board_parameter(file, "none", "x", "1"), Error);
+  ProjectOverview o = read_project_overview(file);
+  REQUIRE(o.components.size() == 3);
+  CHECK(o.wires.size() == 2);
+  CHECK(o.positions.at("led1") == std::pair<double, double>{11, -4});
+  const std::string text = read_file(file);
+  CHECK_THAT(text, ContainsSubstring("\"freq_hz\": 1000"));
+  CHECK_THAT(text, ContainsSubstring("\"active_low\": true"));
+  CHECK_THAT(text, ContainsSubstring("\"color\": \"green\""));
+  // Removing "led1" takes its wire along, not those of "led10".
+  remove_board_component(file, "led1");
+  o = read_project_overview(file);
+  CHECK(o.components.size() == 2);
+  CHECK(o.wires ==
+        std::vector<std::pair<std::string, std::string>>{{"clk0.out", "led10.in"}});
+  CHECK(o.positions.empty());
+  remove_board_wire(file, "clk0.out", "led10.in");
+  CHECK(read_project_overview(file).wires.empty());
+}

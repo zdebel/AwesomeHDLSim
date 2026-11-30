@@ -6,6 +6,7 @@
 #include <fstream>
 #include <string>
 
+#include "awesomehdlsim/board.h"
 #include "awesomehdlsim/design.h"
 #include "awesomehdlsim/error.h"
 #include "awesomehdlsim/project.h"
@@ -88,55 +89,27 @@ TEST_CASE("a project describes a board") {
   })"));
   CHECK(project.name == "p.ahs");
   REQUIRE(project.components.size() == 2);
-  CHECK(std::get<ResetParams>(project.components[1].params).duration == 2 * kMicrosecond);
+  // Values keep the text they were written with.
+  CHECK(project.components[1].params ==
+        ParamTexts{{"active_low", "true"}, {"duration", "2us"}});
 
   LibraryCache libraries;
   Simulator sim;
   const InstanceId root = elaborate(sim, design, libraries);
-  CHECK(build_board(sim, project, root).empty());
+  Board board(sim, project, root, ComponentRegistry::load_default());
+  CHECK(board.unconnected().empty());
   sim.run_until(600 * kNanosecond);
   CHECK(sim.read(*sim.find_port("buffer.y")) == Value(1, 1));
 }
 
-TEST_CASE("unconnected inputs are listed") {
-  const TempDir dir("unconnected");
-  dir.write("netlist.json", kNetlist);
-  const Design design = load_design(dir.write("design.json", kManifest));
-  LibraryCache libraries;
-  Simulator sim;
-  const InstanceId root = elaborate(sim, design, libraries);
-  CHECK(build_board(sim, Project{}, root) == std::vector<std::string>{"buffer.a"});
-}
-
 TEST_CASE("project mistakes are reported") {
   const TempDir dir("bad-project");
-  auto board = [&](const std::string& components, const std::string& wires) {
-    return dir.write("p.ahs.json", R"({"top": "buffer", "board": {"components": [)" + components +
-                                       R"(], "wires": [)" + wires + "]}}");
-  };
-  const std::string clock = R"({"id": "c", "type": "clock", "params": {"freq_hz": 1}})";
-  CHECK_THROWS_MATCHES(load_project(board(R"({"id": "l", "type": "led_bar"})", "")), Error,
-                       MessageMatches(ContainsSubstring("not supported yet")));
+  auto load = [&](const std::string& text) { return load_project(dir.write("p.ahs.json", text)); };
+  CHECK_THROWS_AS(load("{}"), Error);
+  CHECK_THROWS_AS(load(R"({"top": "t", "board": {"components": [{"id": "a"}]}})"), Error);
+  CHECK_THROWS_AS(load(R"({"top": "t", "board": {"wires": [{"from": "a.b"}]}})"), Error);
   CHECK_THROWS_MATCHES(
-      load_project(board(
-          R"({"id": "c", "type": "clock", "params": {"freq_hz": 1, "dutty": 0.5}})", "")),
-      Error, MessageMatches(ContainsSubstring("unknown parameter 'dutty'")));
-  CHECK_THROWS_AS(load_project(board(R"({"id": "c", "type": "clock"})", "")), Error);
-
-  dir.write("netlist.json", kNetlist);
-  const Design design = load_design(dir.write("design.json", kManifest));
-  auto build = [&](const fs::path& path) {
-    LibraryCache libraries;
-    Simulator sim;
-    const InstanceId root = elaborate(sim, design, libraries);
-    build_board(sim, load_project(path), root);
-  };
-  CHECK_THROWS_MATCHES(build(board(clock + "," + clock, "")), Error,
-                       MessageMatches(ContainsSubstring("duplicate component id")));
-  CHECK_THROWS_MATCHES(build(board(clock, R"({"from": "x.out", "to": "buffer.a"})")), Error,
-                       MessageMatches(ContainsSubstring("no such component output")));
-  CHECK_THROWS_MATCHES(build(board(clock, R"({"from": "c.out", "to": "buffer.nope"})")), Error,
-                       MessageMatches(ContainsSubstring("not a port of the top module")));
-  CHECK_THROWS_MATCHES(build(board(clock, R"({"from": "c.out", "to": "buffer.y"})")), Error,
-                       MessageMatches(ContainsSubstring("not an input")));
+      load(R"({"top": "t", "board": {"components": [
+             {"id": "a", "type": "x", "params": {"p": [1]}}]}})"),
+      Error, MessageMatches(ContainsSubstring("single value")));
 }

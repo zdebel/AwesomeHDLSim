@@ -88,6 +88,13 @@ struct Register {
   }
 };
 
+// y = a, eight bits wide
+struct Wide : NoState {
+  static constexpr const char* name = "wide";
+  static constexpr ahs_port_desc ports[] = {{"a", 8, AHS_IN}, {"y", 8, AHS_OUT}};
+  static void eval(uint32_t* p, State&) { p[1] = p[0]; }
+};
+
 // Reports a failed assertion at every commit.
 struct Complainer : NoState {
   static constexpr const char* name = "complainer";

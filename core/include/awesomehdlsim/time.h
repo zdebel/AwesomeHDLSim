@@ -4,16 +4,9 @@
 #include <string>
 #include <string_view>
 
+#include "awesomehdlsim/sim_types.h"
+
 namespace ahs {
-
-using Time = std::int64_t;
-
-inline constexpr Time kFemtosecond = 1;
-inline constexpr Time kPicosecond = 1000 * kFemtosecond;
-inline constexpr Time kNanosecond = 1000 * kPicosecond;
-inline constexpr Time kMicrosecond = 1000 * kNanosecond;
-inline constexpr Time kMillisecond = 1000 * kMicrosecond;
-inline constexpr Time kSecond = 1000 * kMillisecond;
 
 // Parses "<number><unit>" with unit fs, ps, ns, us, ms or s, e.g. "1.5us".
 // Throws Error on bad syntax, a negative value or a value out of range.

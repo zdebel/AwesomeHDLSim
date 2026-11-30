@@ -494,11 +494,13 @@ Goal: validate the whole concept before writing production code.
 
 ### Phase 6 — Components and board (3 weeks)
 
-- [ ] `sdk/component.h`, component plugin loading.
-- [ ] Property panel generated from `ParamSchema`.
-- [ ] Components: clock, reset, button (with bounce), switch, LED/LED bar (brightness from PWM), 7-segment (multiplexed).
-- [ ] Board editor: palette, drag & drop, wiring, width validation.
-- [ ] Save the board in the project.
+- [x] `sdk/component.h`, component plugin loading.
+- [x] Property panel generated from `ParamSchema`.
+- [x] Components: clock, reset, button (with bounce), switch, LED/LED bar (brightness from PWM), 7-segment (multiplexed).
+- [x] Board editor: palette, drag & drop, wiring, width validation.
+- [x] Save the board in the project.
+
+**Status**: done on 2026-11-30. A component is two plugins: simulation (`ahs_comp_<type>`, no Qt; `sdk/include/awesomehdlsim/component.h`) and view (`ahs_view_<type>`; `component_view.h`). Open: wiring the top module to itself on the board; component ids cannot be renamed in the GUI.
 
 **Acceptance criteria**: a "counter on a 7-segment display with a reset button" design can be assembled entirely in the GUI and runs in real time.
 

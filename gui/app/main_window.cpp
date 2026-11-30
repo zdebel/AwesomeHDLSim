@@ -6,6 +6,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QInputDialog>
 #include <QMenuBar>
 #include <QSettings>
 #include <QStatusBar>
@@ -57,10 +58,12 @@ QString format_simulation_time(Time time) {
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent),
       views_(new QTabWidget),
+      board_(new BoardPanel),
       schematic_(new SchematicPanel),
       editors_(new EditorTabs),
       builder_(new BuildController(this)),
       simulation_(new SimulationController(this)) {
+  views_->addTab(board_, tr("Board"));
   views_->addTab(schematic_, tr("Schematic"));
   views_->addTab(editors_, tr("Sources"));
   views_->setCurrentWidget(editors_);
@@ -73,8 +76,32 @@ MainWindow::MainWindow(QWidget* parent)
   connect(editors_, &EditorTabs::message, this, [this](const QString& t) { say(t); });
   connect(editors_, &EditorTabs::currentChanged, this, [this] { update_actions(); });
   connect(editors_, &EditorTabs::file_saved, this, [this](const QString& file) {
-    if (QFileInfo(file) == QFileInfo(project_)) refresh_project();
+    if (QFileInfo(file) != QFileInfo(project_)) return;
+    refresh_project();
+    board_->show_project(project_);
+    load_simulation();
   });
+  try {
+    components_ = ComponentRegistry::load_default();
+    board_->set_registry(components_, ComponentRegistry::default_directory());
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+  }
+  board_->before_edit = [this] { return release_project_file(); };
+  connect(board_, &BoardPanel::message, this, [this](const QString& t) { say(t); });
+  connect(board_, &BoardPanel::error, this, [this](const QString& t) { report(t); });
+  connect(board_, &BoardPanel::board_changed, this, [this] {
+    refresh_project();
+    load_simulation();
+    // Show the parameters as they are now.
+    edit_component(edited_component_);
+  });
+  connect(board_, &BoardPanel::component_selected, this,
+          [this](const QString& id) { edit_component(id); });
+  connect(board_, &BoardPanel::command, this,
+          [this](const QString& id, const ComponentCommand& c) {
+            simulation_->command_component(id, c);
+          });
   connect(project_panel_, &ProjectPanel::open_requested, this,
           [this](const QString& file) { open_source(file); });
   connect(project_panel_, &ProjectPanel::instance_requested, this, [this](const QString& path) {
@@ -112,6 +139,10 @@ MainWindow::MainWindow(QWidget* parent)
   });
   connect(simulation_, &SimulationController::updated, this, [this] {
     signals_->set_values(simulation_->state().values);
+    if (simulation_->loaded())
+      board_->set_states(simulation_->runner().components(), simulation_->state().components);
+    else
+      board_->set_states({}, {});
     const Snapshot& s = simulation_->state();
     if (!simulation_->loaded())
       schematic_->set_values({});
@@ -194,6 +225,20 @@ void MainWindow::create_actions() {
         this, tr("Add Source Files"), QFileInfo(project_).path(), source_filter());
     if (!files.isEmpty()) add_files(files);
   });
+  top_ = action(tr("Set &Top Module…"), {}, [this] {
+    QString current;
+    try {
+      current = qs(read_project_overview(to_path(project_)).top);
+    } catch (const std::exception& e) {
+      report(QString::fromUtf8(e.what()));
+      return;
+    }
+    bool ok = false;
+    const QString top =
+        QInputDialog::getText(this, tr("Top Module"), tr("Name of the top module or entity:"),
+                              QLineEdit::Normal, current, &ok);
+    if (ok) set_top_module(top.trimmed());
+  });
   save_ = action(
       tr("&Save"), QKeySequence::Save, [this] { editors_->save_current(); },
       QStyle::SP_DialogSaveButton);
@@ -224,7 +269,7 @@ void MainWindow::create_actions() {
   file->addSeparator();
   file->addActions({settings_, quit_});
   QMenu* project = menuBar()->addMenu(tr("&Project"));
-  project->addActions({add_, build_, cancel_});
+  project->addActions({add_, top_, build_, cancel_});
   QMenu* simulate = menuBar()->addMenu(tr("&Simulation"));
   simulate->addActions({run_, pause_, step_, reset_});
   QMenu* view = menuBar()->addMenu(tr("&View"));
@@ -315,6 +360,64 @@ void MainWindow::show_message(const Message& m) {
   if (assertions_listed_++ == 0) problems_dock_->raise();
 }
 
+// Editing the project file on disk must not clash with unsaved changes in a tab.
+bool MainWindow::release_project_file() {
+  CodeEditor* e = editors_->find(project_);
+  return !e || editors_->close_tab(editors_->indexOf(e));
+}
+
+void MainWindow::set_top_module(const QString& top) {
+  if (project_.isEmpty() || !release_project_file()) return;
+  try {
+    set_project_top(to_path(project_), top.toStdString());
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+  }
+  refresh_project();
+}
+
+void MainWindow::load_top_ports(const std::filesystem::path& netlist) {
+  try {
+    const schematic::Netlist design = schematic::Netlist::load(netlist);
+    std::vector<TopPort> ports;
+    for (const schematic::Port& p : design.ports(design.top()))
+      ports.push_back({qs(p.name), p.output, p.width});
+    board_->set_top_ports(qs(design.top()), std::move(ports));
+  } catch (const std::exception& e) {
+    report(QString::fromUtf8(e.what()));
+  }
+}
+
+// (Re)creates the simulation from the last build, keeping it running.
+void MainWindow::load_simulation() {
+  if (manifest_.empty()) return;
+  const bool running = simulation_->loaded() && simulation_->state().state == RunState::Running;
+  try {
+    simulation_->load(project_session(manifest_, to_path(project_), components_));
+    if (running) simulation_->run();
+  } catch (const std::exception& e) {
+    simulation_->unload();
+    report(QString::fromUtf8(e.what()));
+  }
+  update_actions();
+  update_status();
+}
+
+void MainWindow::edit_component(const QString& id) {
+  edited_component_ = id;
+  const ComponentType* type = board_->component_type(id);
+  if (!type) {
+    edited_component_.clear();
+    properties_->show_properties({});
+    return;
+  }
+  properties_->show_editor(id, *type, board_->parameter_texts(id),
+                           [this, id](const QString& name, const QString& value) {
+                             // A refused value is replaced by the old one again.
+                             if (!board_->set_parameter(id, name, value)) edit_component(id);
+                           });
+}
+
 void MainWindow::open_source(const QString& file, int line, int column) {
   CodeEditor* editor = editors_->open_file(file);
   if (!editor) return;
@@ -334,6 +437,11 @@ bool MainWindow::open_project(const QString& file) {
   if (!close_project()) return false;
   project_ = absolute;
   project_panel_->show_project(project_, overview);
+  board_->show_project(project_);
+  // The ports of an earlier build, so that the board can be wired right away.
+  const std::filesystem::path netlist =
+      to_path(project_).parent_path() / ".cache" / "netlist_full.json";
+  if (std::filesystem::exists(netlist)) load_top_ports(netlist);
   setWindowTitle(QStringLiteral("%1 — AwesomeHDLSim").arg(QFileInfo(project_).fileName()));
   say(tr("Opened %1").arg(project_));
   update_actions();
@@ -353,7 +461,10 @@ bool MainWindow::new_project(const QString& file) {
 bool MainWindow::close_project() {
   if (!editors_->close_all()) return false;
   builder_->cancel();
+  manifest_.clear();
   simulation_->unload();
+  edit_component(QString());
+  board_->show_project(QString());
   schematic_->clear();
   views_->setCurrentWidget(editors_);
   project_.clear();
@@ -374,10 +485,7 @@ void MainWindow::refresh_project() {
 }
 
 void MainWindow::add_files(const QStringList& files) {
-  if (project_.isEmpty()) return;
-  // Editing the file on disk must not clash with unsaved changes in a tab.
-  if (CodeEditor* e = editors_->find(project_))
-    if (!editors_->close_tab(editors_->indexOf(e))) return;
+  if (project_.isEmpty() || !release_project_file()) return;
   std::vector<std::filesystem::path> paths;
   for (const QString& f : files) paths.push_back(to_path(f));
   try {
@@ -389,9 +497,7 @@ void MainWindow::add_files(const QStringList& files) {
 }
 
 void MainWindow::remove_file(const QString& file) {
-  if (project_.isEmpty()) return;
-  if (CodeEditor* e = editors_->find(project_))
-    if (!editors_->close_tab(editors_->indexOf(e))) return;
+  if (project_.isEmpty() || !release_project_file()) return;
   try {
     remove_project_source(to_path(project_), to_path(file));
   } catch (const std::exception& e) {
@@ -404,6 +510,7 @@ void MainWindow::build() {
   if (project_.isEmpty() || builder_->running()) return;
   if (!editors_->save_all()) return;
   // The running simulation belongs to the previous sources.
+  manifest_.clear();
   simulation_->unload();
   schematic_->set_values({});
   project_panel_->show_design({});
@@ -449,8 +556,10 @@ void MainWindow::build_finished(const BuildOutcome& outcome) {
     std::filesystem::path positions = to_path(project_);
     positions.replace_extension(".layout.json");
     schematic_->load(r.manifest.parent_path() / "netlist_full.json", positions);
-    views_->setCurrentWidget(schematic_);
-    simulation_->load(project_session(r.manifest, to_path(project_)));
+    if (views_->currentWidget() == editors_) views_->setCurrentWidget(schematic_);
+    load_top_ports(r.manifest.parent_path() / "netlist_full.json");
+    manifest_ = r.manifest;
+    load_simulation();
   } catch (const std::exception& e) {
     report(QString::fromUtf8(e.what()));
   }
@@ -476,6 +585,7 @@ void MainWindow::update_actions() {
   const RunState state = simulation_->state().state;
   close_->setEnabled(open);
   add_->setEnabled(open && !building);
+  top_->setEnabled(open && !building);
   save_->setEnabled(editors_->current() != nullptr);
   save_all_->setEnabled(editors_->count() > 0);
   build_->setEnabled(open && !building);

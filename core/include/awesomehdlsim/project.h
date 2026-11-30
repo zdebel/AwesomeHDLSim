@@ -3,22 +3,24 @@
 #pragma once
 #include <filesystem>
 #include <string>
-#include <variant>
 #include <vector>
 
-#include "awesomehdlsim/simulator.h"
-#include "awesomehdlsim/sources.h"
+#include "awesomehdlsim/components.h"
 
 namespace ahs {
 
 struct BoardComponent {
   std::string id;
-  std::variant<ClockParams, ResetParams> params;
+  std::string type;
+  ParamTexts params;
 };
 
+// Connects bits of a source (an output of a component or of the top module) to
+// bits of a destination (an input of either). An end is written "name.port", or
+// with a range "name.port[7:4]" or "name.port[3]".
 struct BoardWire {
-  std::string from;  // "<component id>.out"
-  std::string to;    // "<top module>.<input port>"
+  std::string from;
+  std::string to;
 };
 
 struct Project {
@@ -29,12 +31,8 @@ struct Project {
   std::vector<std::string> trace;  // signal patterns to record
 };
 
-// Throws Error, naming the file, on anything it cannot honour.
+// Throws Error, naming the file. Component types and parameters are checked
+// when the board is built.
 Project load_project(const std::filesystem::path& path);
-
-// Creates the board of the project around an elaborated design and starts its
-// components. Returns the paths of top-level inputs left unconnected.
-std::vector<std::string> build_board(Simulator& simulator, const Project& project,
-                                     InstanceId root);
 
 }  // namespace ahs

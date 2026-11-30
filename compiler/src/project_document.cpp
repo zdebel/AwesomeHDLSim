@@ -1,6 +1,7 @@
 #include "awesomehdlsim/project_document.h"
 
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <functional>
 #include <nlohmann/json.hpp>
@@ -31,6 +32,25 @@ fs::path directory_of(const fs::path& file) {
 
 fs::path source_path(const Json& source, const fs::path& base) {
   return (base / source.at("path").get<std::string>()).lexically_normal();
+}
+
+// A parameter as it is best written: "5" and "true" as number and boolean.
+Json typed(const std::string& text) {
+  const Json parsed = Json::parse(text, nullptr, /*allow_exceptions=*/false);
+  if (parsed.is_number() || parsed.is_boolean()) return parsed;
+  return text;
+}
+
+// The list of wires or components of the board, created if needed.
+Json& board_list(Json& project, const char* name) {
+  if (!project.contains("board")) project["board"] = Json::object();
+  if (!project["board"].contains(name)) project["board"][name] = Json::array();
+  return project["board"][name];
+}
+
+// Whether a wire end "name.port..." belongs to the component.
+bool belongs(const std::string& end, const std::string& id) {
+  return end.starts_with(id + ".");
 }
 
 void edit(const fs::path& file, const std::function<void(Json&, const fs::path&)>& change) {
@@ -64,6 +84,13 @@ ProjectOverview read_project_overview(const fs::path& project_file) {
             name, value.is_string() ? value.get<std::string>() : value.dump());
       overview.components.push_back(std::move(component));
     }
+    for (const Json& w : board.value("wires", Json::array()))
+      overview.wires.emplace_back(w.value("from", std::string()), w.value("to", std::string()));
+    const Json layout = j.value("layout", Json::object());
+    const Json positions = layout.value("board", Json::object());
+    for (const auto& [name, at] : positions.items())
+      if (at.is_array() && at.size() == 2 && at[0].is_number() && at[1].is_number())
+        overview.positions[name] = {at[0].get<double>(), at[1].get<double>()};
   } catch (const nlohmann::json::exception& e) {
     throw Error(project_file.string() + ": " + e.what());
   }
@@ -103,6 +130,69 @@ void remove_project_source(const fs::path& project_file, const fs::path& file) {
 
 void set_project_top(const fs::path& project_file, const std::string& top) {
   edit(project_file, [&](Json& j, const fs::path&) { j["top"] = top; });
+}
+
+void add_board_component(const fs::path& project_file, const std::string& id,
+                         const std::string& type,
+                         const std::vector<std::pair<std::string, std::string>>& params) {
+  edit(project_file, [&](Json& j, const fs::path&) {
+    Json component = {{"id", id}, {"type", type}};
+    for (const auto& [name, value] : params) component["params"][name] = typed(value);
+    board_list(j, "components").push_back(std::move(component));
+  });
+}
+
+void remove_board_component(const fs::path& project_file, const std::string& id) {
+  edit(project_file, [&](Json& j, const fs::path&) {
+    Json kept = Json::array();
+    for (const Json& c : board_list(j, "components"))
+      if (c.value("id", std::string()) != id) kept.push_back(c);
+    board_list(j, "components") = std::move(kept);
+    Json wires = Json::array();
+    for (const Json& w : board_list(j, "wires"))
+      if (!belongs(w.value("from", std::string()), id) &&
+          !belongs(w.value("to", std::string()), id))
+        wires.push_back(w);
+    board_list(j, "wires") = std::move(wires);
+    if (j.contains("layout") && j["layout"].contains("board")) j["layout"]["board"].erase(id);
+  });
+}
+
+void set_board_parameter(const fs::path& project_file, const std::string& id,
+                         const std::string& name, const std::string& value) {
+  edit(project_file, [&](Json& j, const fs::path&) {
+    for (Json& c : board_list(j, "components"))
+      if (c.value("id", std::string()) == id) {
+        c["params"][name] = typed(value);
+        return;
+      }
+    throw Error("no component " + id);
+  });
+}
+
+void add_board_wire(const fs::path& project_file, const std::string& from,
+                    const std::string& to) {
+  edit(project_file, [&](Json& j, const fs::path&) {
+    board_list(j, "wires").push_back({{"from", from}, {"to", to}});
+  });
+}
+
+void remove_board_wire(const fs::path& project_file, const std::string& from,
+                       const std::string& to) {
+  edit(project_file, [&](Json& j, const fs::path&) {
+    Json kept = Json::array();
+    for (const Json& w : board_list(j, "wires"))
+      if (w.value("from", std::string()) != from || w.value("to", std::string()) != to)
+        kept.push_back(w);
+    board_list(j, "wires") = std::move(kept);
+  });
+}
+
+void set_board_position(const fs::path& project_file, const std::string& name, double x,
+                        double y) {
+  edit(project_file, [&](Json& j, const fs::path&) {
+    j["layout"]["board"][name] = {std::llround(x), std::llround(y)};
+  });
 }
 
 }  // namespace ahs

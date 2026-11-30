@@ -1,10 +1,14 @@
 #include "app/panels.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QLineEdit>
 #include <QMenu>
 #include <QPainter>
 #include <QPixmap>
+#include <QSpinBox>
 
 #include "app/qt_util.h"
 #include "awesomehdlsim/library.h"
@@ -59,6 +63,65 @@ void PropertiesPanel::show_properties(const Properties& properties) {
     auto* item = new QTreeWidgetItem(this, {name, value});
     item->setToolTip(1, value);
   }
+}
+
+void PropertiesPanel::show_editor(
+    const QString& id, const ComponentType& type, const ParamTexts& texts,
+    std::function<void(const QString&, const QString&)> change) {
+  clear();
+  new QTreeWidgetItem(this, {tr("Id"), id});
+  new QTreeWidgetItem(this, {tr("Type"), QString::fromUtf8(type.title)});
+  for (const ParamDesc& p : type.params) {
+    const QString name = qs(p.name);
+    const auto given = texts.find(p.name);
+    const QString value = qs(given == texts.end() ? p.fallback : given->second);
+    auto* item = new QTreeWidgetItem(this, {qs(p.label)});
+    item->setData(0, Qt::UserRole, name);
+    // Delivered after the editor's own handler: the change replaces the editor.
+    auto report = [this, change, name](const QString& text) {
+      QMetaObject::invokeMethod(
+          this, [change, name, text] { change(name, text); }, Qt::QueuedConnection);
+    };
+    QWidget* editor = nullptr;
+    if (p.type == ParamType::Boolean) {
+      auto* box = new QCheckBox;
+      box->setChecked(value == "true" || value == "1");
+      connect(box, &QCheckBox::toggled, this, [report](bool on) {
+        report(on ? QStringLiteral("true") : QStringLiteral("false"));
+      });
+      editor = box;
+    } else if (p.type == ParamType::Choice) {
+      auto* box = new QComboBox;
+      for (const std::string& choice : p.choices) box->addItem(qs(choice));
+      box->setCurrentText(value);
+      connect(box, &QComboBox::currentTextChanged, this, report);
+      editor = box;
+    } else if (p.type == ParamType::Integer && p.minimum < p.maximum) {
+      auto* box = new QSpinBox;
+      box->setRange(static_cast<int>(p.minimum), static_cast<int>(p.maximum));
+      box->setValue(value.toInt());
+      box->setKeyboardTracking(false);
+      connect(box, &QSpinBox::valueChanged, this,
+              [report](int v) { report(QString::number(v)); });
+      editor = box;
+    } else {
+      auto* edit = new QLineEdit(value);
+      connect(edit, &QLineEdit::editingFinished, this, [report, edit, value] {
+        if (edit->text() != value && edit->isModified()) report(edit->text());
+        edit->setModified(false);
+      });
+      editor = edit;
+    }
+    editor->setObjectName(name);
+    setItemWidget(item, 1, editor);
+  }
+}
+
+QWidget* PropertiesPanel::editor(const QString& name) const {
+  for (int i = 0; i < topLevelItemCount(); ++i)
+    if (topLevelItem(i)->data(0, Qt::UserRole).toString() == name)
+      return itemWidget(topLevelItem(i), 1);
+  return nullptr;
 }
 
 // --- Project -----------------------------------------------------------------

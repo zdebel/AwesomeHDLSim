@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "awesomehdlsim/board.h"
 #include "awesomehdlsim/compiler.h"
 #include "awesomehdlsim/design.h"
 #include "awesomehdlsim/error.h"
@@ -184,7 +185,9 @@ int run(const Options& options) {
   ahs::LibraryCache libraries;
   ahs::Simulator simulator;
   const ahs::InstanceId root = ahs::elaborate(simulator, design, libraries);
-  for (const std::string& port : ahs::build_board(simulator, project, root))
+  // Declared after the simulator, so destroyed before it.
+  ahs::Board board(simulator, project, root, ahs::ComponentRegistry::load_default());
+  for (const std::string& port : board.unconnected())
     std::fprintf(stderr, "ahs-run: warning: input %s is not connected and stays 0\n",
                  port.c_str());
 

@@ -1,0 +1,65 @@
+{
+  "name": "scan_test",
+  "top": "seg_scan",
+  "sources": [
+    {
+      "path": "../../hdl/seg_scan.sv"
+    }
+  ],
+  "board": {
+    "components": [
+      {
+        "id": "clk0",
+        "type": "clock",
+        "params": {
+          "freq_hz": 1000000
+        }
+      },
+      {
+        "id": "button0",
+        "type": "button",
+        "params": {
+          "bounce": "2us"
+        }
+      },
+      {
+        "id": "display0",
+        "type": "seven_segment",
+        "params": {
+          "digits": 2,
+          "persistence": "20us"
+        }
+      },
+      {
+        "id": "led0",
+        "type": "led_bar",
+        "params": {
+          "count": 2,
+          "color": "green"
+        }
+      }
+    ],
+    "wires": [
+      {
+        "from": "clk0.out",
+        "to": "seg_scan.clk"
+      },
+      {
+        "from": "button0.out",
+        "to": "seg_scan.rst"
+      },
+      {
+        "from": "seg_scan.seg",
+        "to": "display0.seg"
+      },
+      {
+        "from": "seg_scan.sel",
+        "to": "display0.sel"
+      },
+      {
+        "from": "seg_scan.sel",
+        "to": "led0.in"
+      }
+    ]
+  }
+}
