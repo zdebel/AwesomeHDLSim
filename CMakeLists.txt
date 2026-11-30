@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.24)
+project(AwesomeHDLSim VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+set(AHS_OSS_CAD_ROOT "$ENV{HOME}/tools/oss-cad-suite" CACHE PATH
+    "Root of the pinned OSS CAD Suite installation")
+option(AHS_BUILD_SPIKE "Build the phase 1 proof of concept (needs OSS CAD Suite)" ON)
+
+enable_testing()
+
+add_subdirectory(sdk)
+add_subdirectory(core)
+add_subdirectory(compiler)
+add_subdirectory(cli)
+
+if(AHS_BUILD_SPIKE)
+  add_subdirectory(spike)
+endif()
