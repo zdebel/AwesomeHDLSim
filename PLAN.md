@@ -179,7 +179,7 @@ Every module boundary means propagation through the scheduler instead of inlined
 
 ### 4.1 Time and events
 
-- Time: `int64_t` in **femtoseconds** (headroom for high frequencies; `INT64_MAX` fs ≈ 2.5 h of simulated time) or picoseconds — decide in phase 2.
+- Time: `int64_t` in **femtoseconds** (decided in phase 2; headroom for high frequencies, `INT64_MAX` fs ≈ 2.5 h of simulated time). Clock edges are computed from the edge number, so rounding does not accumulate.
 - Event queue: binary heap to start with, possibly a time wheel later.
 - Events come mostly from components: clock edges, button changes (with contact bounce), timers.
 
@@ -187,13 +187,15 @@ Every module boundary means propagation through the scheduler instead of inlined
 
 At a given simulation time:
 
-1. Apply queued events (components set values on nets).
+1. Apply queued events (components set values on nets). Events of one instant are ordered: **data events first**, then settle, then **clock events**, so a register sampling on that edge sees the new data.
 2. **Settle** (registers frozen): `eval()` dirty instances and propagate their outputs to nets, repeating until no net changes.
 3. `commit()` every instance evaluated in step 2, then propagate registered outputs.
 4. Instances whose `commit()` reported a change, or whose inputs changed, are dirty: repeat from 2 until none are.
 5. **Iteration limit** (e.g. 1000), for both loops → combinational loop detected; report the nets/instances in the cycle.
 
-Step 2 must be complete before any `commit()`, otherwise a clock passing through a module races with data. To verify in phase 2: evaluating in combinational dependency order, so that gated clocks cannot glitch during settle.
+Step 2 must be complete before any `commit()`, otherwise a clock passing through a module races with data.
+
+**Known limitation (confirmed in phase 2):** a module is evaluated as a whole, so when a clock reconverges with a copy of itself that passed through another module (`clk & inv(clk)`), the settle loop can create a pulse that the flattened design does not have. Ordering instances cannot fix this, because the parent must run both before and after the child. Workaround: fuse such modules. A possible fix is to discard pending register and memory writes before a final `eval()`.
 
 ### 4.3 Nets
 
@@ -443,15 +445,17 @@ Goal: validate the whole concept before writing production code.
 
 ### Phase 2 — Core + CLI (3–4 weeks)
 
-- [ ] `sdk/`: `ahs_module.h`, `value.h`.
-- [ ] Extend `ahs_debug_item`: multi-part signals (bit offset), memory start index, refresh of computed ("outline") values.
-- [ ] Module library loader (`abi_version` check, cache of loaded `.so` files, refcounting).
-- [ ] Instance and net graph; elaboration from the netlist JSON + board description.
-- [ ] Scheduler: event queue, delta-cycle loop, combinational loop detection with a report.
-- [ ] Built-in clock and reset (no GUI yet).
-- [ ] VCD output for selected signals.
-- [ ] `cli/ahs-run project.ahs.json --time 1ms --vcd out.vcd`.
-- [ ] Unit tests (scheduler, nets, loader) + an end-to-end test with a golden VCD.
+- [x] `sdk/`: `ahs_module.h`, `value.h`.
+- [x] Extend `ahs_debug_item`: multi-part signals (bit offset), memory start index, refresh of computed ("outline") values.
+- [x] Module library loader (`abi_version` check, cache of loaded `.so` files, refcounting).
+- [x] Instance and net graph; elaboration from the netlist JSON + board description.
+- [x] Scheduler: event queue, delta-cycle loop, combinational loop detection with a report.
+- [x] Built-in clock and reset (no GUI yet).
+- [x] VCD output for selected signals.
+- [x] `cli/ahs-run project.ahs.json --time 1ms --vcd out.vcd`.
+- [x] Unit tests (scheduler, nets, loader) + an end-to-end test with a golden VCD.
+
+**Status**: done on 2026-11-30. The module libraries are still built by CMake with hand-written Yosys scripts and wrappers; the golden waveforms were checked once against Icarus Verilog.
 
 **Acceptance criteria**: `ahs-run` simulates blinky and a hierarchical counter; VCD matches the golden file; a combinational loop produces a readable error.
 
@@ -462,7 +466,8 @@ Goal: validate the whole concept before writing production code.
 - [ ] Parameter specialization: find unique parameter sets across the hierarchy (`read_slang --keep-hierarchy` yields one module per instance without parameter values: deduplicate them).
 - [ ] VHDL generics set from a SystemVerilog instantiation (not supported by `read_slang`).
 - [ ] Cut child instances out of each parent module (`expose -evert`).
-- [ ] ABI wrapper generator.
+- [ ] ABI wrapper generator (emits the form used by `compiler/runtime/include/awesomehdlsim/cxxrtl_wrapper.h`).
+- [ ] Write the netlist and design manifest that the engine loads (`core/include/awesomehdlsim/design.h`); replaces `cmake/AhsHdl.cmake` and the hand-written test wrappers.
 - [ ] Cache (`.cache/`) with hash keys; rebuild only changed modules.
 - [ ] Ninja generator + background C++ compilation, progress reporting.
 - [ ] Parse Yosys/slang/GHDL/C++ compiler errors → structured (file, line, message).
@@ -533,10 +538,10 @@ Goal: validate the whole concept before writing production code.
 3. **Performance with many module boundaries** — measured in phase 1: our scheduler is 1.9–8× slower than flattened on small designs. Consider fusing leaf modules below a size threshold by default.
 4. **CXXRTL API stability** (`debug_items`, `debug_scopes`) — own abstraction layer + pinned Yosys version (OSS CAD Suite 2026-11-30).
 5. **C++ compiler at runtime** — requires g++/clang on the user's machine; on Windows consider bundling clang/MinGW with the installer.
-6. **Time resolution** — fs vs ps (range vs resolution). Decide in phase 2.
+6. ~~**Time resolution**~~ — femtoseconds (see 4.1).
 7. **Memory initialization** — `initial` loops and external writes through debug items work (phase 1); `$readmemh` still to be tested.
 8. **`read_slang --keep-hierarchy` is marked experimental** ("may crash") and the design depends on it.
-9. **Glitches during the settle loop** on gated clocks that cross several modules (see 4.2).
+9. **Glitches during the settle loop** on gated clocks that cross modules — confirmed, see 4.2; pinned by a test in `tests/e2e`.
 
 ---
 

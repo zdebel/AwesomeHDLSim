@@ -1,0 +1,7 @@
+#include AHS_DESIGN_HEADER
+#include "awesomehdlsim/cxxrtl_wrapper.h"
+
+AHS_CXXRTL_MODULE(cxxrtl_design::p_stage, "stage", AHS_PARAMS,
+    AHS_PORT_IN("clk", p_clk),
+    AHS_PORT_IN("d", p_d),
+    AHS_PORT_OUT("q", p_q))

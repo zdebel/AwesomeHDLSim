@@ -1,0 +1,10 @@
+{
+  "name": "loop",
+  "top": "loop_top",
+  "board": {
+    "components": [
+      { "id": "enable", "type": "reset", "params": { "duration": "50ns", "active_low": true } }
+    ],
+    "wires": [{ "from": "enable.out", "to": "loop_top.en" }]
+  }
+}

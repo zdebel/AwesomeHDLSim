@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-#define AHS_ABI_VERSION 1
+#define AHS_ABI_VERSION 2
 
 #if defined(_WIN32)
   #define AHS_EXPORT __declspec(dllexport)
@@ -22,19 +22,27 @@ typedef struct {
   uint8_t     dir;       /* ahs_dir */
 } ahs_port_desc;
 
+/* All value buffers are arrays of 32-bit chunks, least significant chunk first.
+   A value of width W occupies (W + 31) / 32 chunks and its unused upper bits are 0.
+   The writer of a buffer must keep them 0. */
+
 /* Debug item kinds (signal, register, memory), used by viewers and the schematic. */
 enum ahs_debug_kind { AHS_DBG_WIRE = 0, AHS_DBG_REG = 1, AHS_DBG_MEMORY = 2 };
 
 typedef struct {
-  const char* path;      /* hierarchical path relative to the instance, e.g. "cpu.regs" */
-  uint8_t     kind;      /* ahs_debug_kind */
-  uint32_t    width;     /* word width in bits */
-  uint32_t    depth;     /* 1 for signals, number of words for memories */
-  uint32_t*   data;      /* 32-bit chunks, little-endian within each word */
+  const char* path;        /* hierarchical path relative to the instance, e.g. "cpu.regs" */
+  uint8_t     kind;        /* ahs_debug_kind */
+  uint32_t    width;       /* word width in bits */
+  uint32_t    depth;       /* 1 for signals, number of words for memories */
+  uint32_t*   data;        /* depth words, each (width + 31) / 32 chunks */
+  /* A signal may be reported in several parts with the same path. This part holds
+     bits [lsb_offset + width - 1 : lsb_offset] of it, starting at bit 0 of data. */
+  uint32_t    lsb_offset;
+  uint32_t    first_index; /* HDL address of the first memory word */
 } ahs_debug_item;
 
 /* The item and its path are only valid during the call; data stays valid
-   until the instance is destroyed. */
+   until the instance is reset or destroyed. */
 typedef void (*ahs_debug_cb)(const ahs_debug_item* item, void* user);
 
 typedef struct {
@@ -50,7 +58,12 @@ typedef struct {
   int       (*commit)(void* inst);      /* returns 1 if state changed */
   uint32_t* (*port_ptr)(void* inst, uint32_t port_idx);  /* port value buffer (32-bit chunks) */
   void      (*enum_debug)(void* inst, ahs_debug_cb cb, void* user);
+  /* Back to the initial state. Pointers from port_ptr stay valid, data pointers
+     from enum_debug do not. */
   void      (*reset)(void* inst);
+  /* Some debug values are computed on demand. Call this after the instance has
+     changed and before reading data obtained from enum_debug. */
+  void      (*refresh_debug)(void* inst);
 } ahs_module_vtable;
 
 /* The only exported symbol of every module library. */
