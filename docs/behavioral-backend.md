@@ -267,3 +267,50 @@ Not covered: the build with the project file of the engine (the bridge is a scri
 own configuration), incremental builds and a cache, mapping an error to the source line of
 the VHDL, `fused` subtrees, and whatever a Verilog `inout` or a record port would need.
 
+
+### Experiment 4: a module is still a library (done)
+
+Question: does the module ABI (`ahs_module.h`) survive a model made by Verilator, and what does
+looking inside cost? `experiments/verilator_module/make_module.py` reads the ports from the
+header of a Verilator model (`V<model>.h`), writes the `ahs_get_module()` around it and links
+`.so` with the model and the Verilator runtime. `eval` copies the port buffers in, calls
+`model->eval()`, copies the outputs back; `commit` has nothing to do, because the model settles
+its own registers inside one `eval()`.
+
+- **The unmodified engine loads it.** The sprites computer as a Verilator library in place of
+  the CXXRTL one: the 7 ports are identical over 60 ms of simulated time (VCD compared
+  line by line), the board (buttons, LEDs, VGA) is none the wiser.
+- **Speed through the engine (sprites).** 2.77 against 1.79 M clk/s with the board, 4.4 against
+  2.95 clock-only. Not the 3.5x of the bare models: the engine costs ~60 ns per step, the
+  board is ~37% of what is left. A small design is limited by the engine and the board, a
+  big one (the NES) by the model.
+- **What looking inside costs.** `--public-flat-rw` makes every variable visible and the model
+  slow: sprites 11.8 -> 6.15 M clk/s (1.9x), the NES 0.50 -> 0.02 M clk/s (25x). A selective
+  `.vlt` (`public_flat_rw -module M -var V`) for the memories and the registers one wants costs
+  nothing measurable (NES 0.62 M clk/s with the memories public). So the viewer must ask
+  for what it shows, not for everything, as it would with CXXRTL, where everything is there.
+- **The layout of the debug data differed.** The ABI says a memory word is `(width+31)/32`
+  chunks of 32 bits; Verilator keeps 8 bits in a byte, 9..16 in two, and so on (and
+  `VlUnpacked` is a plain array). ABI **4** adds `word_bytes` to `ahs_debug_item` (0 is the old
+  layout, so CXXRTL modules say nothing). The engine has four places that read or write such
+  data: `Simulator::read(Signal)`, `Board::write_memory` (ROM images, with the iNES parts),
+  the runner's memory snapshots and `Value::from_native`. All four are in this change.
+- **Checked end to end.** With `make_module.py --export '^ram$' --export '^rom$'
+  --export '^vdp\.vram$' --export '^cpu\.pc$'` the viewer sees the same things in both
+  modules: the 16 K RAM, the VRAM and the ROM have the same checksum after 30 ms, `cpu.pc` has
+  the same 332 666 lines of VCD over 20 ms. All unit tests pass (94 cases); the two golden e2e
+  tests that failed before still do.
+- **Not done:** messages (`$display` of a Verilator model goes to stdout; it should go to
+  `set_message_handler` through `Verilated::...` printing hooks, or `vl_print` replacement),
+  `refresh_debug` (nothing is computed on demand, so it is empty and free), a debug view of
+  the signals that Verilator removed or merged (they are not there, which the viewer must
+  say), hierarchical instances inside one library (all one `fused` subtree, as now),
+  and the schematic, which reads the RTLIL netlist and so needs a netlist from Yosys next
+  to the Verilator build.
+
+**Conclusion of the four experiments.** Verilator is 3-5x faster than the old pipeline on
+real designs (NES 0.095 -> 0.67..0.94 M clk/s), reads SystemVerilog and Verilog, and VHDL can be
+put through it with GHDL and a bridge, in both directions of a mixed hierarchy. The module
+ABI needs one small field to carry it. What is left is engineering rather than research:
+the bridge into the project build and cache, messages, the schematic's netlist, and the
+selection of what is public from what the GUI shows.

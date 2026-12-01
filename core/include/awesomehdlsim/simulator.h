@@ -30,6 +30,7 @@ struct Signal {
     const std::uint32_t* data;
     std::uint32_t lsb_offset;
     std::uint32_t width;
+    std::uint32_t word_bytes = 0;  // as ahs_debug_item
   };
   std::string path;
   std::uint32_t width = 0;
@@ -45,7 +46,8 @@ struct MemoryInfo {
   std::uint32_t width;
   std::uint32_t depth;
   std::uint32_t first_index;
-  std::uint32_t* data;  // depth words of Value::chunks_for(width) chunks
+  std::uint32_t* data;  // depth words of Value::chunks_for(width) chunks, or of word_bytes bytes
+  std::uint32_t word_bytes = 0;  // as ahs_debug_item
 };
 
 // Something the design printed, an assertion that failed, or text of a component.

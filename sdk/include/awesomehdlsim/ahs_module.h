@@ -2,7 +2,7 @@
 #pragma once
 #include <stdint.h>
 
-#define AHS_ABI_VERSION 3
+#define AHS_ABI_VERSION 4
 
 #if defined(_WIN32)
   #define AHS_EXPORT __declspec(dllexport)
@@ -24,7 +24,7 @@ typedef struct {
 
 /* All value buffers are arrays of 32-bit chunks, least significant chunk first.
    A value of width W occupies (W + 31) / 32 chunks and its unused upper bits are 0.
-   The writer of a buffer must keep them 0. */
+   The writer of a buffer must keep them 0. (Debug items may say otherwise: word_bytes.) */
 
 /* Debug item kinds (signal, register, memory), used by viewers and the schematic. */
 enum ahs_debug_kind { AHS_DBG_WIRE = 0, AHS_DBG_REG = 1, AHS_DBG_MEMORY = 2 };
@@ -39,6 +39,10 @@ typedef struct {
      bits [lsb_offset + width - 1 : lsb_offset] of it, starting at bit 0 of data. */
   uint32_t    lsb_offset;
   uint32_t    first_index; /* HDL address of the first memory word */
+  /* How the words of data are stored: this many bytes each, least significant byte first,
+     the bits above width 0. 0 means 32-bit chunks, (width + 31) / 32 of them, as for ports.
+     A model made by Verilator keeps a word of 8 bits in 1 byte, of 16 bits in 2, and so on. */
+  uint32_t    word_bytes;
 } ahs_debug_item;
 
 /* The item and its path are only valid during the call; data stays valid

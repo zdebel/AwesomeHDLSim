@@ -147,7 +147,16 @@ class Board::Instance final : public ComponentContext {
     const MemoryInfo& m = board_.memory_at(path);
     if (chunks.size() != Value::chunks_for(m.width) * m.depth)
       throw Error("component " + id + ": wrong amount of data for " + path);
-    std::copy(chunks.begin(), chunks.end(), m.data);
+    if (m.word_bytes == 0) {
+      std::copy(chunks.begin(), chunks.end(), m.data);
+    } else {
+      // The model keeps its words in the bytes of its own: the low bytes of each chunked word.
+      const std::size_t stride = Value::chunks_for(m.width);
+      const std::size_t take = std::min<std::size_t>(m.word_bytes, stride * sizeof(std::uint32_t));
+      auto* bytes = reinterpret_cast<unsigned char*>(m.data);
+      for (std::size_t i = 0; i < m.depth; ++i)
+        std::memcpy(bytes + i * m.word_bytes, &chunks[i * stride], take);
+    }
     board_.simulator_.touch(m.instance);
   }
   void output_text(const std::string& text) override {

@@ -444,7 +444,16 @@ void SimulationRunner::publish() {
     const std::size_t stride = Value::chunks_for(m.width);
     words.width = m.width;
     words.first = static_cast<std::uint32_t>(first);
-    words.chunks.assign(m.data + first * stride, m.data + (first + count) * stride);
+    if (m.word_bytes == 0) {
+      words.chunks.assign(m.data + first * stride, m.data + (first + count) * stride);
+    } else {
+      // Words of the bytes of the model, as chunks.
+      words.chunks.assign(count * stride, 0);
+      const auto* bytes = reinterpret_cast<const unsigned char*>(m.data);
+      const std::size_t take = std::min<std::size_t>(m.word_bytes, stride * sizeof(std::uint32_t));
+      for (std::uint64_t k = 0; k < count; ++k)
+        std::memcpy(&words.chunks[k * stride], bytes + (first + k) * m.word_bytes, take);
+    }
   }
   s.message = message_;
   s.commands = commands_done_;

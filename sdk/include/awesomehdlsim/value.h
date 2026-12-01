@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,16 @@ class Value {
   static Value from_chunks(std::uint32_t width, const std::uint32_t* data) {
     Value v(width);
     std::copy_n(data, v.chunks_.size(), v.chunks_.begin());
+    v.mask();
+    return v;
+  }
+
+  // A value kept in `word_bytes` bytes, least significant byte first (see ahs_debug_item); 0
+  // stands for chunks.
+  static Value from_native(std::uint32_t width, const void* data, std::uint32_t word_bytes) {
+    if (word_bytes == 0) return from_chunks(width, static_cast<const std::uint32_t*>(data));
+    Value v(width);
+    std::memcpy(v.chunks_.data(), data, std::min<std::size_t>(word_bytes, v.chunks_.size() * 4));
     v.mask();
     return v;
   }

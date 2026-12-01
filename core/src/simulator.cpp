@@ -26,6 +26,7 @@ struct DebugEntry {
   std::uint8_t kind;
   std::uint32_t width, depth, lsb_offset, first_index;
   std::uint32_t* data;
+  std::uint32_t word_bytes;
 };
 
 std::vector<DebugEntry> debug_entries(const ahs_module_vtable& vt, void* handle) {
@@ -34,7 +35,8 @@ std::vector<DebugEntry> debug_entries(const ahs_module_vtable& vt, void* handle)
       handle,
       [](const ahs_debug_item* i, void* user) {
         static_cast<std::vector<DebugEntry>*>(user)->push_back(
-            {i->path, i->kind, i->width, i->depth, i->lsb_offset, i->first_index, i->data});
+            {i->path, i->kind, i->width, i->depth, i->lsb_offset, i->first_index, i->data,
+             i->word_bytes});
       },
       &entries);
   return entries;
@@ -381,7 +383,7 @@ std::vector<Signal> Simulator::signals() {
       s.width = high - low;
       s.instance = id;
       for (const DebugEntry& e : entries)
-        s.parts.push_back({e.data, e.lsb_offset - low, e.width});
+        s.parts.push_back({e.data, e.lsb_offset - low, e.width, e.word_bytes});
       found.emplace(s.path, std::move(s));
     }
   }
@@ -409,7 +411,8 @@ std::vector<MemoryInfo> Simulator::memories() {
     for (const DebugEntry& e : debug_entries(instance.library->vtable(), instance.handle))
       if (e.kind == AHS_DBG_MEMORY)
         result.push_back(
-            {instance.path + "." + e.path, id, e.width, e.depth, e.first_index, e.data});
+            {instance.path + "." + e.path, id, e.width, e.depth, e.first_index, e.data,
+             e.word_bytes});
   }
   return result;
 }
@@ -422,10 +425,12 @@ void Simulator::refresh(InstanceId id) {
 Value Simulator::read(const Signal& signal) const {
   if (signal.source) return sources_.at(*signal.source).value;
   if (signal.parts.size() == 1 && signal.parts[0].width == signal.width)
-    return Value::from_chunks(signal.width, signal.parts[0].data);
+    return Value::from_native(signal.width, signal.parts[0].data, signal.parts[0].word_bytes);
   Value value(signal.width);
-  for (const Signal::Part& part : signal.parts)
-    value.insert(part.lsb_offset, part.data, part.width);
+  for (const Signal::Part& part : signal.parts) {
+    const Value piece = Value::from_native(part.width, part.data, part.word_bytes);
+    value.insert(part.lsb_offset, piece.data(), part.width);
+  }
   return value;
 }
 
