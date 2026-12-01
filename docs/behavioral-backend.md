@@ -76,4 +76,49 @@ Each has a criterion; one that fails is dropped.
 
 ## Log
 
-(to be filled in as the experiments are done)
+### Experiment 1: Verilator alone (done)
+
+Verilator 5.055 from the OSS CAD Suite, `-O3`, no tracing, a bare C++ loop as the driver. The
+old numbers are from `ahs-run` without tracing, so they include the engine and the components
+of the board (VGA, buttons); the gap is therefore not that of the two backends alone.
+
+| | old pipeline | Verilator |
+|---|---|---|
+| `examples/sprites` build | 7.6 s | 5.5 s |
+| `examples/sprites` speed | 2.0 million clocks/s | 9.5 million clocks/s (4.7x) |
+| NES build | 247 s | 10.6 s (23x) |
+| NES speed (800 ms of the Mario title screen) | 0.095 million clocks/s | 0.42 to 0.47 million clocks/s (4.4x to 4.9x) |
+
+- The picture of the NES is the same, pixel for pixel (the same count of every color). The
+  vsync of `sprites` comes every 210,000 clocks, as it should.
+- The gain in speed is about four to five times, not the order of magnitude that was guessed
+  before measuring. `-march=native` and `--flatten` changed nothing. Verilator warns of 55
+  `UNOPTFLAT`: combinational paths that loop through the hierarchy, which the NES core has.
+- The gain in build time is the larger one.
+- Nothing was profiled; the old pipeline was not tuned either.
+
+What Verilator did **not** need, and the old pipeline did: lowering of tri-state buses
+(`tri0`, `tri1`, `'z` driven by a hundred modules; Verilator took them as they are), the
+rewriting of `=` and `<=` in one process, of `ramstyle`, of `inout` ports driven inside a
+module. What it needed instead:
+
+- `-Wno-USEBEFOREDECL -Wno-PROCASSWIRE`, the same two Quartus habits that slang refused;
+- `inout [1:0] sys_type` of the PPU made an `input` (an error here, `ASSIGNIN`);
+- **VHDL**, which it does not read. `ghdl --synth --out=verilog` turned the T65, `savestates`
+  and `statemanager` into Verilog in seconds. The same troubles as before showed up: the
+  names of the ports keep the case of the declaration (`Res_n`, the instance says `.res_n`),
+  a VHDL signal called `break` is a keyword in SystemVerilog, and Verilog cannot give the
+  generics of `statemanager` (they are fixed with `-g` when the VHDL is synthesized and the
+  `#(...)` is removed) or those of `eReg_SavestateV`, which is instantiated a hundred times
+  with other values. The latter was written once more as a Verilog module with parameters
+  (a faithful copy of the VHDL). The VRC7 sound chip is a silent stand-in, as before.
+- a quirk: a source named with a relative path is also looked for in the `-I` directories,
+  and found there instead of the patched copy next to the build.
+
+Reproduce: `~/nes-sim/verilator/nes/build.sh -Wno-USEBEFOREDECL -Wno-PROCASSWIRE`, then
+`obj_dir/sim 800 shot.ppm`; for `sprites`, the same with `verilator --cc --exe --build`.
+
+Conclusion: the criterion is met (the title screen). Verilator is clearly better at what the
+experiment measured (build time most of all) and needs far fewer repairs of the source for the
+Verilog side. It does not solve the mixed-language problem: that came back in the same four
+forms, and is what experiments 2 and 3 are for.
