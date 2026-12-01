@@ -40,6 +40,10 @@ struct BuildSettings {
   // Empty: entities named in Verilog code are made visible under their own name.
   std::vector<VhdlUnit> vhdl_units;
   std::string vhdl_standard = "08";
+  // Further options of GHDL, e.g. -fsynopsys.
+  std::vector<std::string> ghdl_flags;
+  // Further options of read_slang, e.g. --single-unit.
+  std::vector<std::string> slang_flags;
   // Files the build reads that the dependency scan cannot find.
   std::vector<std::filesystem::path> dependencies;
 };

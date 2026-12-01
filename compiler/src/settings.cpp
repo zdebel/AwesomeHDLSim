@@ -77,6 +77,11 @@ BuildSettings load_build_settings(const fs::path& project_file) {
     s.defines = name_values(j.value("defines", nlohmann::json::object()));
     s.parameters = name_values(j.value("parameters", nlohmann::json::object()));
     s.fused = j.value("fused", std::vector<std::string>{});
+    s.ghdl_flags = j.value("ghdl_flags", std::vector<std::string>{});
+    s.slang_flags = j.value("slang_flags", std::vector<std::string>{});
+    for (const auto* flags : {&s.ghdl_flags, &s.slang_flags})
+      for (const std::string& flag : *flags)
+        if (flag.empty()) throw Error("\"ghdl_flags\" and \"slang_flags\" must not hold empty words");
     for (const auto& u : j.value("vhdl_units", nlohmann::json::array())) {
       VhdlUnit unit;
       unit.entity = u.at("entity").get<std::string>();

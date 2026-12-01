@@ -17,6 +17,8 @@ JSON; `//` comments are allowed. Relative paths start at the project file's dire
   "defines": { "FAST": true },
   "parameters": { "WIDTH": 12 },         // parameters or generics of the top module
   "fused": ["top.cpu"],                  // subtrees flattened into one library
+  "ghdl_flags": ["-fsynopsys", "-C"],    // further options of GHDL
+  "slang_flags": ["--single-unit"],      // further options of read_slang
   "vhdl_units": [                        // VHDL entities that Verilog instantiates
     { "entity": "uart" },
     { "entity": "uart", "name": "uart_fast", "generics": { "DIVIDER": 4 } }
@@ -87,8 +89,40 @@ does not fit, is an error.
   A VHDL top with Verilog children is not supported.
 - Without `vhdl_units`, every entity whose name appears in the Verilog code is made available
   under its declared name.
-- Verilog cannot override VHDL generics. Give each set of generics its own `name` in
-  `vhdl_units` and instantiate that name.
+- Verilog may give parameters to a VHDL entity: `acc #(.STEP(3), .START(8'd1)) u (...)`. The
+  entity is elaborated once for every distinct set of generics, whatever expressions the
+  Verilog uses to compute them (localparams, `generate` indices, parameters of the enclosing
+  module). The generics may be `integer`/`natural`/`positive`, `boolean`, `std_logic`,
+  `std_logic_vector` and the like, and `string`; the ports `std_logic`, vectors, `integer` and
+  `boolean`, with widths that use the generics and integer constants of VHDL packages. Anything
+  else in an interface (a record port, a `real` generic) is reported and can be handled with
+  `vhdl_units` instead, which also switches this off. A port of an unsupported type that no
+  instance connects by name is left out.
+- VHDL does not tell upper and lower case apart: an instance may write `.res_n` for a port
+  declared `Res_n`.
+- Otherwise give each set of generics its own `name` in `vhdl_units` and instantiate that name.
+
+## Tool options and leniency
+
+- `ghdl_flags` and `slang_flags` pass further options to GHDL (`-fsynopsys`, `-fexplicit`, `-C`
+  for older code) and to the SystemVerilog frontend (`--single-unit`, which makes all files one
+  compilation unit as Quartus does, `--allow-use-before-declare`, `--compat vcs`).
+- A `wire` or plain `output` port that is written to in `always` or `initial` code is accepted,
+  as Quartus and other tools do: the frontend rejects it, so the compiler declares such nets as
+  variables in a copy of the source (the same copy that handles both clock edges). So are a
+  variable written with both `=` and `<=` in one process (every assignment takes the kind of the
+  process: non-blocking in a clocked one, blocking in any other), a `(* ramstyle *)` memory the
+  frontend cannot infer, and `tri0`/`tri1` nets.
+
+## Tri-state buses
+
+The simulation has two states, so a bus several modules drive with `assign o = en ? v : 8'hZ`
+is turned into logic: each such output gets a second output carrying its enable, and where
+they meet the net becomes `any_enabled ? OR(enable & data) : pull`. The pull is that of a
+`tri0` (0) or `tri1` (1) net, else 0. Drivers enabled at the same time are combined with OR
+instead of giving an unknown value. An `inout` port of a module inside the design is taken as
+an input if the module does not drive it and as an output if it does; a driven `inout` port
+of the top module is an error, since a board has no floating pins.
 
 ## Both clock edges (DDR)
 

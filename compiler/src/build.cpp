@@ -83,6 +83,10 @@ std::string input_key(const BuildSettings& s, const std::string& tools) {
     list("pairs", pairs->size());
     for (const auto& [name, value] : *pairs) hash.add(name).add(value);
   }
+  list("ghdl_flags", s.ghdl_flags.size());
+  for (const std::string& f : s.ghdl_flags) hash.add(f);
+  list("slang_flags", s.slang_flags.size());
+  for (const std::string& f : s.slang_flags) hash.add(f);
   list("fused", s.fused.size());
   for (const std::string& f : s.fused) hash.add(f);
   list("units", s.vhdl_units.size());
@@ -255,7 +259,67 @@ class Builder {
     }
   }
 
+  // The sources that the frontend rejects but other tools accept, as they are changed to: see
+  // fix_sources_from(). Keyed by the original file.
+  std::map<fs::path, std::string> promoted_;
+
+  // Corrects the sources where the frontend refuses what other tools accept: see
+  // source_fixes.cpp. Takes one kind of correction at a time, since each moves the positions
+  // of the next. Returns false if there is nothing to do.
+  bool fix_sources_from(const std::vector<Diagnostic>& found) {
+    using Positions = std::map<fs::path, std::vector<std::pair<int, int>>>;
+    Positions nets, mixed, ramstyle, pulled;
+    for (const Diagnostic& d : found) {
+      if (d.severity != Diagnostic::Severity::Error || d.file.empty() || d.line <= 0) continue;
+      const auto has = [&](const char* text) { return d.message.find(text) != std::string::npos; };
+      if (has("cannot assign to a net within a procedural context"))
+        nets[d.file].emplace_back(d.line, d.column);
+      else if (has("is not supported after previous"))
+        mixed[d.file].emplace_back(d.line, d.column);
+      else if (has("cannot infer memory from a variable despite 'ramstyle'"))
+        ramstyle[d.file].emplace_back(d.line, d.column);
+      else if (has("net type 'tri0' unsupported") || has("net type 'tri1' unsupported"))
+        pulled[d.file].emplace_back(d.line, d.column);
+    }
+    using Fix = std::optional<std::string> (*)(const std::string&,
+                                               const std::vector<std::pair<int, int>>&);
+    for (const auto& [positions, fix] :
+         {std::pair<const Positions*, Fix>{&nets, detail::promote_nets},
+          {&mixed, detail::unify_assignments},
+          {&ramstyle, detail::drop_ramstyle},
+          {&pulled, detail::lower_pulled_nets}}) {
+      bool changed = false;
+      for (const auto& [file, at] : *positions) {
+        if (!fs::is_regular_file(file)) continue;
+        // The positions refer to what the frontend read.
+        std::string text = promoted_.count(file) ? promoted_[file] : read_file(file);
+        if (auto joined = detail::join_both_edges(text)) text = std::move(*joined);
+        if (auto fixed = fix(text, at)) {
+          promoted_[file] = std::move(*fixed);
+          changed = true;
+        }
+      }
+      if (changed) return true;
+    }
+    return false;
+  }
+
   detail::Netlist elaborate() {
+    // Elaborating again with promoted nets is quick, and the first attempt shows them all.
+    for (int attempt = 0;; ++attempt) {
+      const std::size_t before = result_.diagnostics.size();
+      try {
+        return elaborate_once();
+      } catch (const Failed&) {
+        const std::vector<Diagnostic> found(result_.diagnostics.begin() + before,
+                                            result_.diagnostics.end());
+        if (attempt >= 6 || !fix_sources_from(found)) throw;
+        result_.diagnostics.resize(before);
+      }
+    }
+  }
+
+  detail::Netlist elaborate_once() {
     check_cancelled();
     progress("elaborate", 0, 0, settings_.top);
     const fs::path work = cache_ / "work";
@@ -263,14 +327,80 @@ class Builder {
     fs::create_directories(work);
     detail::ScriptPaths paths(settings_.project_dir, work / "links");
     const BuildSettings staged = stage_sources(paths);
-    yosys("elaborate", detail::elaboration_script(staged, paths, work), paths, "elaborate", 0);
+    const std::vector<detail::VhdlEntity> parametric = detail::parametric_vhdl_entities(staged);
+    if (parametric.empty()) {
+      yosys("elaborate", detail::elaboration_script(staged, paths, work), paths, "elaborate", 0);
+    } else {
+      // VHDL entities that Verilog gives parameters to: see internal.h.
+      detail::ElaborationStubs stubs;
+      stubs.file = work / "vhdl_stubs.sv";
+      std::string text;
+      for (const detail::VhdlEntity& e : parametric) {
+        stubs.entities.push_back(e.name);
+        text += detail::verilog_stub(e);
+      }
+      write_if_changed(stubs.file, text);
+      yosys("elaborate", detail::elaboration_script(staged, paths, work, &stubs), paths,
+            "elaborate", 0);
+      check_cancelled();
+      progress("elaborate", 0, 0, "generics of VHDL entities");
+      const std::vector<detail::VhdlSpecialization> specializations =
+          detail::collect_specializations(read_file(work / "netlist_stub.json"), parametric);
+      // One process per entity: see specialization_units_script().
+      std::vector<std::vector<detail::VhdlSpecialization>> groups;
+      for (const detail::VhdlSpecialization& spec : specializations) {
+        auto group = std::find_if(groups.begin(), groups.end(), [&](const auto& g) {
+          return g.front().entity == spec.entity;
+        });
+        if (group == groups.end())
+          groups.push_back({spec});
+        else
+          group->push_back(spec);
+      }
+      for (std::size_t i = 0; i < groups.size(); ++i) {
+        check_cancelled();
+        progress("elaborate", i, groups.size(), groups[i].front().entity);
+        yosys("specialize" + std::to_string(i),
+              detail::specialization_units_script(staged, paths, work, groups[i], parametric, i),
+              paths, "elaborate", 0);
+      }
+      yosys("specialize",
+            detail::specialization_script(staged, paths, work, specializations, groups.size()),
+            paths, "elaborate", 0);
+    }
     netlist_full_ = read_file(work / "netlist_full.json");
-    handle_dual_edges(paths);
+    rewrite_netlist(paths);
     return detail::parse_netlist(netlist_full_);
   }
 
-  // Rewrites logic on both clock edges, which the frontend alone gets wrong.
-  void handle_dual_edges(detail::ScriptPaths& paths) {
+  // Rewrites logic on both clock edges, which the frontend alone gets wrong, and tri-state
+  // logic, which the simulation has no states for.
+  void rewrite_netlist(detail::ScriptPaths& paths) {
+    std::string json = netlist_full_;
+    bool changed = false;
+    const std::string dual = lower_dual_edges(paths);
+    if (!dual.empty()) {
+      json = dual;
+      changed = true;
+    }
+    const detail::TriStateResult tri = detail::lower_tristate(json, settings_.top);
+    if (!tri.netlist.empty()) {
+      json = tri.netlist;
+      changed = true;
+    }
+    if (!changed) return;
+    const fs::path work = cache_ / "work";
+    write_if_changed(work / "lowered.json", json);
+    yosys("lower",
+          "read_json " + paths.file(work / "lowered.json") + "\nwrite_rtlil " +
+              paths.file(work / "elab.il") + "\n",
+          paths, "elaborate", 0);
+    netlist_full_ = json;
+  }
+
+  // The netlist with the registers and effects on both clock edges rewritten, empty if there
+  // are none.
+  std::string lower_dual_edges(detail::ScriptPaths& paths) {
     std::map<fs::path, std::string> texts;
     std::vector<detail::ClockedEffect> both;
     for (const detail::ClockedEffect& effect : detail::clocked_effects(netlist_full_)) {
@@ -286,14 +416,7 @@ class Builder {
         both.push_back(effect);
     }
 
-    const detail::DualEdgeResult lowered = detail::lower_dual_edge(netlist_full_, both);
-    if (lowered.netlist.empty()) return;
-    const fs::path work = cache_ / "work";
-    write_if_changed(work / "dual_edge.json", lowered.netlist);
-    yosys("dual_edge",
-          "read_json " + paths.file(work / "dual_edge.json") + "\nwrite_rtlil " +
-              paths.file(work / "elab.il") + "\n",
-          paths, "elaborate", 0);
+    return detail::lower_dual_edge(netlist_full_, both).netlist;
   }
 
   // The settings to elaborate with. Verilog files that name both edges separately
@@ -313,8 +436,10 @@ class Builder {
           settings_.sources.begin(), settings_.sources.end(),
           [&](const SourceFile& f) { return f.path == file && f.language != Language::Vhdl; });
       if ((!source && !is_verilog(file)) || !fs::is_regular_file(file)) continue;
-      if (auto text = detail::join_both_edges(read_file(file)))
-        rewritten.emplace(file, std::move(*text));
+      const std::string original = read_file(file);
+      std::string text = promoted_.count(file) ? promoted_[file] : original;
+      if (auto joined = detail::join_both_edges(text)) text = std::move(*joined);
+      if (text != original) rewritten.emplace(file, std::move(text));
     }
     BuildSettings staged = settings_;
     if (rewritten.empty()) return staged;

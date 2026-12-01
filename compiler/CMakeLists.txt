@@ -7,11 +7,14 @@ add_library(ahs_compiler STATIC
   src/diagnostics.cpp
   src/dual_edge.cpp
   src/files.cpp
+  src/source_fixes.cpp
   src/process_posix.cpp
   src/project_document.cpp
   src/settings.cpp
   src/sources.cpp
   src/toolchain.cpp
+  src/tristate.cpp
+  src/vhdl_interface.cpp
   src/yosys.cpp)
 add_library(ahs::compiler ALIAS ahs_compiler)
 target_include_directories(ahs_compiler

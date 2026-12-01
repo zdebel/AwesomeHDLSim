@@ -311,6 +311,166 @@ endmodule
   CHECK(d.get("slow") == 1);
 }
 
+TEST_CASE("Verilog gives parameters to a VHDL entity", "[compiler]") {
+  Sandbox s("vhdl_parameters");
+  // The generics have no defaults, are of several types and size the ports.
+  s.write("acc.vhd", R"(library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity acc is
+  generic (STEP : integer; START : std_logic_vector(7 downto 0); N : natural := 8;
+           NEG : boolean := false; TAG : string := "none");
+  port (clk : in std_logic; en : in std_logic;
+        q : out std_logic_vector(N - 1 downto 0));
+end entity;
+architecture rtl of acc is
+  signal r : unsigned(N - 1 downto 0) := resize(unsigned(START), N);
+begin
+  process (clk) begin
+    if rising_edge(clk) then
+      if en = '1' then
+        if NEG then r <= r - to_unsigned(STEP, N); else r <= r + to_unsigned(STEP, N); end if;
+      end if;
+    end if;
+  end process;
+  q <= std_logic_vector(r);
+end architecture;
+)");
+  s.write("top.sv", R"(module stage #(parameter STEP = 1, parameter [7:0] START = 8'd0)
+    (input logic clk, en, output logic [7:0] q);
+  acc #(STEP, START) u (.clk(clk), .en(en), .q(q));
+endmodule
+
+module top (input logic clk, en, output logic [7:0] a, b, c, output logic [3:0] w);
+  localparam OFFSET = 10;
+  // Parameters from constants, from another module, from generate and by name.
+  acc #(.STEP(3), .START(8'd1)) u_a (.clk(clk), .en(en), .q(a));
+  stage #(.STEP(OFFSET + 2), .START(8'd100)) u_b (.clk(clk), .en(en), .q(b));
+  acc #(.STEP(1), .START(8'd200), .NEG(1), .N(8), .TAG("down")) u_c (clk, en, c);
+  for (genvar i = 0; i < 1; i++) begin : g
+    acc #(.STEP(5), .START(8'd9), .N(4)) u_w (.clk(clk), .en(en), .q(w));
+  end
+endmodule
+)");
+  s.write("p.ahs.json", R"({"top": "top",
+    "sources": [{"path": "acc.vhd"}, {"path": "top.sv"}]})");
+  Loaded d(s.succeed());
+  d.set("en", 1);
+  CHECK(d.get("a") == 1);
+  CHECK(d.get("b") == 100);
+  CHECK(d.get("c") == 200);
+  CHECK(d.get("w") == 9);
+  d.tick(3);
+  CHECK(d.get("a") == 1 + 3 * 3);
+  CHECK(d.get("b") == 100 + 3 * 12);
+  CHECK(d.get("c") == 200 - 3);
+  CHECK(d.get("w") == (9 + 3 * 5) % 16);
+
+  // A change of one instance's parameter changes only that one, and the unit is
+  // elaborated only once for equal parameters.
+  s.replace("top.sv", ".STEP(3), .START(8'd1)", ".STEP(4), .START(8'd1)");
+  Loaded e(s.succeed());
+  e.set("en", 1);
+  e.tick(2);
+  CHECK(e.get("a") == 1 + 2 * 4);
+  CHECK(e.get("c") == 200 - 2);
+}
+
+TEST_CASE("a VHDL entity with generics that Verilog cannot set is explained", "[compiler]") {
+  Sandbox s("vhdl_parameters_bad");
+  s.write("rec.vhd", R"(library ieee;
+use ieee.std_logic_1164.all;
+entity rec is
+  generic (SCALE : real);
+  port (clk : in std_logic; q : out std_logic);
+end entity;
+architecture a of rec is begin q <= clk; end architecture;
+)");
+  s.write("top.sv", R"(module top (input logic clk, output logic q);
+  rec #(.SCALE(1)) u (.clk(clk), .q(q));
+endmodule
+)");
+  s.write("p.ahs.json", R"({"top": "top",
+    "sources": [{"path": "rec.vhd"}, {"path": "top.sv"}]})");
+  const BuildResult r = s.build();
+  CHECK_FALSE(r.success);
+  REQUIRE_FALSE(r.diagnostics.empty());
+  CHECK(r.diagnostics.front().message.find("vhdl_units") != std::string::npos);
+}
+
+TEST_CASE("nets written to in procedural code work as in other tools", "[compiler]") {
+  Sandbox s("net_promotion");
+  // Valid in Verilog-2001 tools such as Quartus, rejected by the standard-following frontend.
+  s.write("lax.sv", R"(module lax (input logic clk, input logic [3:0] a,
+                   output [3:0] sum, output wire [3:0] twice, output [3:0] count);
+  wire [3:0] mid;
+  always_comb begin
+    mid = a + 4'd1;
+  end
+  always_comb twice = a << 1;
+  always @(posedge clk) count <= count + a;
+  assign sum = mid;
+endmodule
+)");
+  s.write("p.ahs.json", R"({"top": "lax", "sources": [{"path": "lax.sv"}]})");
+  Loaded d(s.succeed());
+  d.set("a", 3);
+  d.sim.settle();
+  CHECK(d.get("sum") == 4);
+  CHECK(d.get("twice") == 6);
+  d.tick(2);
+  CHECK(d.get("count") == 6);
+}
+
+TEST_CASE("buses with tri-state drivers and pulls", "[compiler]") {
+  Sandbox s("tristate");
+  s.write("bus.sv", R"(// "inout" for what is an output (o) and for what is an input (x), as Quartus allows
+module drv (input enable, input [3:0] v, inout [3:0] o, output flag);
+  assign o = enable ? v : 4'hZ;
+  assign flag = enable ? 1'b0 : 1'bz;
+endmodule
+
+module rd (inout [3:0] x, output [3:0] y);
+  assign y = x;
+endmodule
+
+module top (input [1:0] sel, input [3:0] a, b, output [3:0] r, output f, output [3:0] r1,
+            output [3:0] r2);
+  tri0 [3:0] bus;     // pulled down
+  tri1 flagnet;       // pulled up
+  tri1 [3:0] hi;
+  drv d0 (.enable(sel[0]), .v(a), .o(bus), .flag(flagnet));
+  drv d1 (.enable(sel[1]), .v(b), .o(bus), .flag(flagnet));
+  drv d2 (.enable(sel[1]), .v(4'h5), .o(hi), .flag());
+  assign r = bus;
+  assign f = flagnet;
+  assign r1 = hi;
+  rd reader (.x(hi), .y(r2));
+endmodule
+)");
+  s.write("p.ahs.json", R"({"top": "top", "sources": [{"path": "bus.sv"}]})");
+  Loaded d(s.succeed());
+  auto look = [&](unsigned sel) {
+    d.set("sel", sel);
+    d.set("a", 0xA);
+    d.set("b", 0x3);
+    d.sim.settle();
+  };
+  look(0);  // nobody drives: the pulls
+  CHECK(d.get("r") == 0x0);
+  CHECK(d.get("f") == 1);
+  CHECK(d.get("r1") == 0xF);
+  look(1);  // d0 only
+  CHECK(d.get("r") == 0xA);
+  CHECK(d.get("f") == 0);  // driven low
+  CHECK(d.get("r1") == 0xF);
+  look(2);  // d1 and d2
+  CHECK(d.get("r") == 0x3);
+  CHECK(d.get("f") == 0);
+  CHECK(d.get("r1") == 0x5);
+  CHECK(d.get("r2") == 0x5);  // what an inout "input" sees
+}
+
 TEST_CASE("a VHDL hierarchy with generics and a second library", "[compiler]") {
   Sandbox s("vhdl");
   s.write("lib/cnt.vhd", R"(library ieee;

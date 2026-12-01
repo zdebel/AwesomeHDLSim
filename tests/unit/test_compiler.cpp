@@ -106,6 +106,200 @@ TEST_CASE("names in HDL text") {
                                "debounce"));
 }
 
+namespace {
+const char* const kStateRegister = R"(library ieee;
+use ieee.std_logic_1164.all;
+-- generic (not_this : integer);
+entity Reg_Save is
+  generic (
+    Adr    : integer range 0 to (2**10)-1;
+    def    : std_logic_vector(63 downto 0);
+    WIDTH  : natural := 8;   -- a comment, with a ; in it
+    label_text : string := "x;y";
+    fast   : boolean := false;
+    pin    : std_logic := '0'
+  );
+  port (
+    clk, rst : in  std_logic;
+    BUS_Din  : in  std_logic_vector(63 downto 0);
+    data     : in  std_logic_vector(WIDTH - 1 downto 0) := (others => '0');
+    reg      : out std_logic_vector(0 to WIDTH/2);
+    flag     : out std_logic;
+    n        : buffer integer
+  );
+end entity;
+architecture a of Reg_Save is begin end architecture;
+)";
+}  // namespace
+
+TEST_CASE("the interface of a VHDL entity becomes a Verilog black box") {
+  std::optional<VhdlEntity> e = parse_vhdl_generics(kStateRegister, "reg_save");
+  REQUIRE(e);
+  CHECK(e->name == "Reg_Save");
+  REQUIRE(e->generics.size() == 6);
+  CHECK(e->generics[0].name == "Adr");
+  CHECK(e->generics[0].kind == VhdlGeneric::Kind::Integer);
+  CHECK(e->generics[0].default_value.empty());
+  CHECK(e->generics[1].kind == VhdlGeneric::Kind::Vector);
+  CHECK(e->generics[1].range == "63:0");
+  CHECK(e->generics[2].default_value == "8");
+  CHECK(e->generics[3].kind == VhdlGeneric::Kind::String);
+  CHECK(e->generics[3].default_value == "\"x;y\"");
+  CHECK(e->generics[4].kind == VhdlGeneric::Kind::Boolean);
+  CHECK(e->generics[4].default_value == "1'b0");
+  CHECK(e->generics[5].kind == VhdlGeneric::Kind::Bit);
+  CHECK_FALSE(parse_vhdl_generics(kStateRegister, "other"));
+
+  parse_vhdl_ports(kStateRegister, *e);
+  REQUIRE(e->ports.size() == 7);
+  CHECK(e->ports[0].name == "clk");
+  CHECK_FALSE(e->ports[0].output);
+  CHECK(e->ports[1].name == "rst");
+  CHECK(e->ports[3].range == "WIDTH - 1:0");  // the generic's own spelling
+  CHECK(e->ports[4].range == "0:WIDTH/2");
+  CHECK(e->ports[4].output);
+  CHECK(e->ports[6].range == "31:0");
+  CHECK(e->ports[6].output);
+
+  const std::string stub = verilog_stub(*e);
+  CHECK_THAT(stub, ContainsSubstring("module Reg_Save #("));
+  CHECK_THAT(stub, ContainsSubstring("parameter integer Adr,"));
+  CHECK_THAT(stub, ContainsSubstring("parameter [63:0] def,"));
+  CHECK_THAT(stub, ContainsSubstring("parameter integer WIDTH = 8,"));
+  CHECK_THAT(stub, ContainsSubstring("parameter string label_text = \"x;y\","));
+  CHECK_THAT(stub, ContainsSubstring("parameter bit fast = 1'b0,"));
+  // "reg" is a keyword of Verilog
+  CHECK_THAT(stub, ContainsSubstring("output [0:WIDTH/2] \\reg ,"));
+}
+
+TEST_CASE("generics and ports that Verilog cannot describe are refused") {
+  const std::string record = R"(entity r is
+    generic (g : integer := 1);
+    port (p : in my_pkg.rec_t);
+  end entity;)";
+  VhdlEntity e = *parse_vhdl_generics(record, "r");
+  CHECK_THROWS_MATCHES(parse_vhdl_ports(record, e), Error,
+                       MessageMatches(ContainsSubstring("port 'p'") &&
+                                      ContainsSubstring("vhdl_units")));
+  const std::string real = "entity q is generic (g : real); port (p : in std_logic); end entity;";
+  e = *parse_vhdl_generics(real, "q");
+  CHECK(e.generics[0].kind == VhdlGeneric::Kind::Unsupported);
+  CHECK_THROWS_MATCHES(parse_vhdl_ports(real, e), Error,
+                       MessageMatches(ContainsSubstring("generic 'g'")));
+  const std::string both = "entity b is port (io : inout std_logic); end entity;";
+  e = *parse_vhdl_generics(both, "b");
+  CHECK_THROWS_MATCHES(parse_vhdl_ports(both, e), Error,
+                       MessageMatches(ContainsSubstring("bidirectional")));
+  // No generics, no trouble reading them.
+  CHECK(parse_vhdl_generics(both, "b")->generics.empty());
+}
+
+TEST_CASE("Verilog instances that give parameters are recognised") {
+  CHECK(verilog_overrides_parameters("  Reg_Save #(1, 2) u (a);", "reg_save"));
+  CHECK(verilog_overrides_parameters("reg_save\n  #(.Adr(1)) u ();", "reg_save"));
+  CHECK_FALSE(verilog_overrides_parameters("reg_save u (.a(b));", "reg_save"));
+  CHECK_FALSE(verilog_overrides_parameters("// reg_save #(1)\n \"reg_save #(\" x", "reg_save"));
+  CHECK_FALSE(verilog_overrides_parameters("my_reg_save #(1) u ();", "reg_save"));
+}
+
+TEST_CASE("the generics of each stub instance are collected and named") {
+  VhdlEntity e = *parse_vhdl_generics(kStateRegister, "Reg_Save");
+  parse_vhdl_ports(kStateRegister, e);
+  const std::string zero(64, '0');
+  const std::string json = R"({"modules": {
+    "top": {"cells": {
+      "a": {"type": "Reg_Save", "parameters": {"Adr": "00000000000000000000000000000011",
+            "def": ")" + zero + R"(", "WIDTH": "00000000000000000000000000001000",
+            "label_text": "0101 ", "fast": "1", "pin": "1"}},
+      "g[1].b": {"type": "Reg_Save", "parameters": {"Adr": "11111111111111111111111111111110",
+            "def": ")" + zero + R"(", "label_text": "hello", "fast": "0", "pin": "0"}},
+      "c": {"type": "child", "parameters": {}}}},
+    "child$top.c": {"cells": {
+      "same": {"type": "Reg_Save", "parameters": {"Adr": "00000000000000000000000000000011",
+            "def": ")" + zero + R"(", "WIDTH": "00000000000000000000000000001000",
+            "label_text": "0101 ", "fast": "1", "pin": "1"}}}},
+    "Reg_Save": {"attributes": {"blackbox": 1}}}})";
+  const std::vector<VhdlSpecialization> specs = collect_specializations(json, {e});
+  REQUIRE(specs.size() == 2);
+  // Equal generics share a unit.
+  const VhdlSpecialization& shared = specs[0].cells.size() == 2 ? specs[0] : specs[1];
+  const VhdlSpecialization& other = specs[0].cells.size() == 2 ? specs[1] : specs[0];
+  CHECK(shared.cells ==
+        std::vector<std::pair<std::string, std::string>>{{"child$top.c", "same"}, {"top", "a"}});
+  CHECK(shared.entity == "Reg_Save");
+  CHECK(shared.unit.starts_with("Reg_Save__"));
+  CHECK(shared.unit != other.unit);
+  using Pairs = std::vector<std::pair<std::string, std::string>>;
+  CHECK(shared.generics == Pairs{{"Adr", "3"}, {"def", zero}, {"WIDTH", "8"},
+                                 {"label_text", "0101"}, {"fast", "true"}, {"pin", "'1'"}});
+  // A negative integer, a plain string, and generics left out stay as they are.
+  CHECK(other.generics == Pairs{{"Adr", "-2"}, {"def", zero}, {"label_text", "hello"},
+                                {"fast", "false"}, {"pin", "'0'"}});
+  CHECK(other.cells == std::vector<std::pair<std::string, std::string>>{{"top", "g[1].b"}});
+
+  const std::string unknown = R"({"modules": {"top": {"cells": {"a": {"type": "Reg_Save",
+      "parameters": {"Adr": "000x"}}}}}})";
+  CHECK_THROWS_MATCHES(collect_specializations(unknown, {e}), Error,
+                       MessageMatches(ContainsSubstring("generic 'Adr'")));
+}
+
+TEST_CASE("nets written to in procedural code are declared as variables") {
+  const std::string text =
+      "module m (input clk, output [3:0] q, output wire flag, output reg done, output ok,\n"
+      "          output [1:0] a, b);\n"
+      "  wire [7:0] t, u;\n"
+      "  wire fine;\n"
+      "  assign ok = fine;\n"
+      "  always @* begin t = 8'd1; end\n"
+      "  always @(posedge clk) begin q <= 4'd3; flag <= 1; done <= 0; b <= 1; end\n"
+      "endmodule\n"
+      "module other (output y);\n"
+      "  wire t;\n"
+      "  assign y = t;\n"
+      "endmodule\n";
+  auto at = [&](int line, const std::string& name) {
+    const std::size_t start = [&] {
+      std::size_t pos = 0;
+      for (int l = 1; l < line; ++l) pos = text.find('\n', pos) + 1;
+      return pos;
+    }();
+    const std::size_t found = text.find(name, start);
+    return std::make_pair(line, static_cast<int>(found - start) + 1);
+  };
+  const std::optional<std::string> out = promote_nets(
+      text, {at(6, "t ="), at(7, "q <="), at(7, "flag"), at(7, "b <="), at(7, "done")});
+  REQUIRE(out);
+  // a wire takes the place of the same number of characters
+  CHECK_THAT(*out, ContainsSubstring("  reg  [7:0] t, u;\n"));
+  CHECK_THAT(*out, ContainsSubstring("  wire fine;\n"));
+  CHECK_THAT(*out, ContainsSubstring("output reg [3:0] q,"));
+  CHECK_THAT(*out, ContainsSubstring("output reg  flag,"));
+  CHECK_THAT(*out, ContainsSubstring("output reg done,"));  // was a variable already
+  CHECK_THAT(*out, ContainsSubstring("output ok,"));        // never written to
+  // `b` shares the declaration of `a`, which becomes a variable as well
+  CHECK_THAT(*out, ContainsSubstring("output reg [1:0] a, b);"));
+  // another module's `t` is left alone
+  CHECK_THAT(*out, ContainsSubstring("module other (output y);\n  wire t;"));
+  // nothing to change: no result
+  CHECK_FALSE(promote_nets(text, {}));
+  CHECK_FALSE(promote_nets(text, {{5, 1}}));  // not at an identifier
+}
+
+TEST_CASE("tri0 and tri1 nets become wires that carry their pull") {
+  const std::string text =
+      "module m;\n"
+      "  tri0 a, b;\n"
+      "  tri1 [7:0] c;\n"
+      "  wire d;\n"
+      "endmodule\n";
+  const std::optional<std::string> out = lower_pulled_nets(text, {{2, 8}, {2, 11}, {3, 14}});
+  REQUIRE(out);
+  CHECK_THAT(*out, ContainsSubstring("(* ahs_pull = \"0\" *) wire a, b;"));
+  CHECK_THAT(*out, ContainsSubstring("(* ahs_pull = \"1\" *) wire [7:0] c;"));
+  CHECK_THAT(*out, ContainsSubstring("  wire d;"));
+  CHECK_FALSE(lower_pulled_nets(text, {{4, 8}}));
+}
+
 TEST_CASE("processes on both edges are located in the source") {
   const std::string text =
       "module m;\n"                                    // 1
