@@ -169,3 +169,49 @@ What this says for the architecture:
   other than its flags. A part of the gap to the old pipeline may be that CXXRTL evaluates
   every cell, with no notion of a branch not taken.
 
+### Experiment 2: VHDL (done)
+
+**(a) `ghdl --synth --out=verilog` and Verilator: works.** The prototype is
+`experiments/vhdl_bridge/bridge.py`. For every VHDL entity that Verilog instantiates it writes
+a Verilog module of the same name, with the parameters and the ports as the Verilog code
+uses them, and the Verilog sources are not touched:
+
+1. Stand-ins (empty modules with the parameters and ports of the entities) go in the place of
+   the entities and Verilator elaborates the design with `--json-only`. Its output names every
+   specialization with the exact values of the parameters (`Adr 32'h3`, `def 64'h9`), also
+   those that come from `generate` loops, from localparams and from parameters of the module
+   around. So the first step needs neither Yosys nor slang.
+2. GHDL synthesizes the entity once for every distinct set (`-gAdr=3 -gdef=...`).
+3. The module of the entity chooses among them with `generate if (Adr == 3 && def == ...)`.
+   It takes the ports in the order of the declaration and the names in the spelling of the
+   Verilog code, which settles the case of the names and the positional connections. Names
+   that are keywords in SystemVerilog (`break`) are renamed in the output of GHDL.
+
+Result on the NES core, with no hand written module in place of any VHDL (the T65, the
+savestates, `statemanager`, and `eReg_SavestateV` in 27 sets of generics): the bridge runs in
+3.4 s, Verilator builds without an error or a warning, and the picture of the Mario title
+screen is the same, byte for byte, as with the hand written replacements. The original
+`nes.v` is used, with `statemanager #(58720256, 33554432)`.
+
+What it does not do, and what is open:
+
+- Only VHDL that GHDL can synthesize. `wait for`, `after`, `textio`, protected types, anything
+  that makes a testbench is out. For that VHDL the way is another simulator in its own
+  process (see (b)), at the cost of speed.
+- The prototype has the generics of the entities in its configuration. A real one reads them
+  from the VHDL (the parser of `compiler/src/vhdl_interface.cpp` does it, with the types that
+  Verilog can set) and must take care of a port whose width depends on a generic: the
+  interface of the stand-in comes from a synthesis with zero generics.
+- Types of generics beyond integer, vector and boolean (strings, enumerations, real).
+- The direction VHDL above Verilog is not tried (experiment 3).
+- The renaming of keywords is a regular expression over the text of GHDL, not a parse.
+
+**(b) The native LLVM backend of GHDL as a library: not pursued.** GHDL 7.0-dev with LLVM
+elaborates a design into a program of its own, linked with its runtime and its scheduler
+(`libgrt`), not into a module with an `eval` and a `commit`. The VPI/VHPI interface lets a
+plugin into that scheduler only in callbacks, which is how cocotb drives GHDL, so every value
+that crosses the boundary needs a hand-over between two threads or processes at every delta.
+At a clock of 21 MHz that cannot compete with the bridge. The cost was not measured; this is
+a reading of the interface, not a result. It stays an option for VHDL that cannot be
+synthesized.
+
