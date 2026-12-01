@@ -122,3 +122,50 @@ Conclusion: the criterion is met (the title screen). Verilator is clearly better
 experiment measured (build time most of all) and needs far fewer repairs of the source for the
 Verilog side. It does not solve the mixed-language problem: that came back in the same four
 forms, and is what experiments 2 and 3 are for.
+
+### Experiment 1b: where the time goes (done)
+
+The NES at 800 ms of simulated time, one thread, the same Mario title screen, which was
+compared byte for byte every time:
+
+| | time | clocks/s | against the old pipeline |
+|---|---|---|---|
+| old pipeline (CXXRTL, `-O2`) | 196 s | 0.095 million | 1x |
+| Verilator, as first built | 40.9 s | 0.42 million | 4.8x |
+| + the always block of `cart.sv:2517` split in two | 25.8 s | 0.67 million | 7.6x |
+| + C++ profile guided optimization (GCC) | 18.2 s | 0.94 million | 10.8x |
+
+What was found, in the order it was found:
+
+- **Verilator compiles with `-Os`** (`OPT_FAST = -Os` in `verilated.mk`), and `-CFLAGS -O3` is
+  overridden by it; `OPT_FAST` has to be given with `-MAKEFLAGS`. With `-O2`, `-O3` or
+  `-march=native` the speed did not change, so the model is bound by the amount of work, not
+  by what the compiler does with it. (The old pipeline already compiles with `-O2`.)
+- **One false loop.** All 55 `UNOPTFLAT` warnings are one loop: `me` (the one-hot choice of
+  the mapper, a function of `flags` alone) is computed in the same `always @*` as
+  `prg_conflict`, which comes from the bus `flags_out_b`, which depends on `me`. At the
+  granularity of the block that is a loop; at that of the signals it is not. Verilator then
+  repeats a part of the evaluation until it settles (4 trigger evaluations per clock instead of
+  2). Giving `me` an `always @*` of its own removed it and gained 50 to 60 percent. The
+  warning names the block; the repair is one line, but it is a change of the source.
+- **After that the profile is flat.** No function stands out; about a thousand small blocks
+  `always @(posedge clk)` run at every master clock (the PPU enables every fourth, the CPU
+  every twelfth, but the blocks are evaluated all the same) and one large function,
+  `eval_body__nba`. The rest of the time is the sheer number of them.
+- **Profile guided optimization** gave 30 percent: build with `-fprofile-generate`, run
+  100 ms, build again with `-fprofile-use`. It means a build in two steps.
+
+What this says for the architecture:
+
+- A Verilator backend is about **ten times faster on this design and builds twenty times
+  faster**, and the Verilog side needs far fewer repairs. The NES would run at about 11
+  frames per second of simulated time per second of real time, not at 60: the core has about
+  360,000 clocks to the frame, and no tool here comes close to 21 million a second on one
+  thread.
+- A false loop of this kind decides a part of the speed and is invisible to the user; a
+  backend should show the warning, and perhaps repair such blocks itself.
+- Not tried: threads (the design has one clock domain, and the loop of `UNOPTFLAT` kind
+  would limit it), cutting the clock-enable structure, and any tuning of the old pipeline
+  other than its flags. A part of the gap to the old pipeline may be that CXXRTL evaluates
+  every cell, with no notion of a branch not taken.
+
