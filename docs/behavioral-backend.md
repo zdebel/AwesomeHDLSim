@@ -215,3 +215,55 @@ At a clock of 21 MHz that cannot compete with the bridge. The cost was not measu
 a reading of the interface, not a result. It stays an option for VHDL that cannot be
 synthesized.
 
+### Experiment 3: mixed hierarchies (done)
+
+`experiments/vhdl_bridge/run_mixed.py` builds seven designs with the bridge and Verilator
+alone and runs them with a C++ driver. A to E are the designs of the end to end tests of the
+compiler, with the same sources and the same functional checks (not the checks that count
+compiled libraries or time a rebuild: those belong to the old pipeline). F1 and F2 are new.
+
+| | design | |
+|---|---|---|
+| A | Verilog above a VHDL `debounce` and an SV `counter`, with an `include` and a `$readmemh` | passes |
+| B | the same entity twice, once with its default generic and once with `#(.STABLE(9))` | passes |
+| C | generics of every kind (integer, vector, boolean, string), from constants, `generate`, a module around, by name and by position; a port whose width is a generic | passes |
+| D | positional ports of an entity whose outputs are between its inputs | passes |
+| E | a VHDL top with generics (`W=10`) and a second library | passes |
+| F1 | a VHDL top over a Verilog module (a component), names in another case | passes |
+| F2 | Verilog above VHDL above Verilog, the VHDL entity in two widths | passes |
+
+Each takes about 5 s from the sources to a run. The NES still gives the same picture after
+the changes made on the way.
+
+What it took, and what it showed:
+
+- **A fixpoint.** A VHDL entity inside a Verilog module that is inside a VHDL entity is not
+  seen by the first elaboration. Where no synthesis is known yet, the module of the entity
+  instantiates an empty `<entity>_probe` whose parameters Verilator reports; this is repeated
+  until nothing new turns up (two rounds for the NES, one for the small designs).
+- **Verilator escapes names.** A double underscore in a name becomes `___05F` in the tree, and
+  string constants come with escaped quotes. Both made the first versions find nothing, and
+  the empty modules were built without a word: the `$error` of the branch for "no synthesis
+  of this entity for these parameters" is only a warning (`USERERROR`) unless it is made an
+  error with `-Werror-USERERROR`. A real tool must.
+- **VHDL above Verilog works with a component.** GHDL leaves an instance of a component that
+  has no entity as an instance of a module of that name, with the generic map as parameters.
+  The names of the module, its ports and its parameters have to be put into the spelling of
+  the Verilog module, because VHDL does not tell the cases apart; the bridge does that on the
+  synthesized text.
+- **VHDL above Verilog does not work with a direct instantiation** (`entity work.vcounter`):
+  GHDL wants an entity with an architecture. An empty architecture gives a module whose name
+  carries the generics in a form that cannot be undone (large values become a hash). It is
+  not supported; a component declaration, which is what Quartus and others ask for, is.
+- **A Verilog module has one spelling of its ports.** The bridge takes the first one that the
+  Verilog code uses for an entity; an instance that spells them otherwise fails with a clear
+  message from Verilator. That is as it should be for Verilog, not for the VHDL entity.
+- The interface of every entity comes from the parser of the compiler
+  (`experiments/vhdl_bridge/interface.cpp` is a small program around it), which also leaves
+  out ports of types that Verilog cannot say if nobody connects them by name (the record
+  port of the T65).
+
+Not covered: the build with the project file of the engine (the bridge is a script, with its
+own configuration), incremental builds and a cache, mapping an error to the source line of
+the VHDL, `fused` subtrees, and whatever a Verilog `inout` or a record port would need.
+

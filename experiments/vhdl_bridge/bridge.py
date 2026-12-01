@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
-"""Prototype: VHDL entities that Verilog instantiates, for a simulator that reads Verilog only.
+"""Prototype: VHDL entities in a Verilog design, for a simulator that reads Verilog only.
 
     bridge.py config.json out.v
 
-GHDL turns an entity into Verilog (`ghdl --synth --out=verilog`), but only for one set of
-generics at a time, with the case of the names as declared, and Verilog cannot hand it
-parameters. The bridge writes, for every entity, a Verilog module of the same name with
-parameters and ports as the Verilog code uses them. It finds out which parameters are used by
-letting Verilator elaborate the design with empty stand-ins for the entities (--json-only),
-then synthesizes the entity once for every distinct set, and the module chooses among those
-with `generate if`. The Verilog sources are not changed.
+GHDL turns an entity into Verilog (`ghdl --synth --out=verilog`), but for one set of generics at
+a time, with the names as declared, and Verilog cannot hand it parameters. For every entity the
+bridge writes a Verilog module of the same name with parameters and ports as the Verilog code
+uses them; it chooses among the syntheses with `generate if`. Which sets of parameters occur is
+found by Verilator: it elaborates the design, and where no synthesis is known yet the module
+instantiates an empty `<entity>__probe` whose parameters show in the output (--json-only). That
+is repeated until nothing new turns up, so a VHDL entity inside a Verilog module that is inside
+a VHDL entity is found too. The Verilog sources are not changed.
+
+VHDL that instantiates Verilog: GHDL leaves an instance of a component that has no entity as an
+instance of a module of that name. Its names (module, ports, parameters) are put into the spelling
+of the Verilog module afterwards.
 
 The config:
-  ghdl:    {"std": "93", "flags": [...], "files": [VHDL in analysis order]}
-  verilog: [Verilog sources; the whole design except the VHDL]
-  verilator: [options for the elaboration, e.g. --top-module, -Wno-...]
-  entities: {"name": {"generics": [["Adr", "int"], ["def", "vec64"]]}}   (kinds: int, vecN, bool)
+  ghdl:      {"std": "93", "flags": [...], "files": [VHDL in analysis order]}
+  verilog:   [Verilog sources, the whole design except the VHDL]
+  verilator: [options for the elaboration, e.g. --top-module]
+  entities:  [VHDL entities that Verilog instantiates]
+  interface: path of the program that reads the VHDL interfaces (interface.cpp)
+or, for a design with a VHDL top: {"ghdl": ..., "vhdl_top": {"entity": "pair", "generics": {"W": "10"}}}
 """
 import collections, json, os, re, subprocess, sys, tempfile
 
@@ -28,54 +35,44 @@ KEYWORDS = {'break', 'continue', 'return', 'do', 'const', 'var', 'type', 'class'
             'property', 'sequence', 'randomize', 'solve', 'let', 'alias', 'bind', 'checker'}
 
 
-def run(cmd, check=True):
+def run(cmd):
     r = subprocess.run(cmd, capture_output=True, text=True)
-    if check and r.returncode != 0:
-        sys.exit('failed: %s\n%s' % (' '.join(cmd), r.stderr[-1500:]))
+    if r.returncode != 0:
+        sys.exit('failed: %s\n%s' % (' '.join(cmd), (r.stderr + r.stdout)[-2000:]))
     return r
 
 
-def synth(cfg, entity, generics):
+def ghdl_synth(cfg, entity, generics):
     g = cfg['ghdl']
     cmd = [GHDL, '--synth', '--std=' + g['std']] + g['flags'] + ['--out=verilog']
     cmd += ['-g%s=%s' % kv for kv in generics] + g['files'] + ['-e', entity]
     return run(cmd).stdout
 
 
-def ghdl_value(kind, value):
-    if kind == 'int':
-        return str(value)
-    if kind == 'bool':
-        return 'true' if value else 'false'
-    return format(value, '0%db' % int(kind[3:]))          # vecN
-
-
-def zero_generics(entity_cfg):
-    return [(n, ghdl_value(k, 0)) for n, k in entity_cfg.get('generics', [])]
-
-
 def strip_comments(t):
     return re.sub(r'//[^\n]*|/\*.*?\*/', ' ', t, flags=re.S)
 
 
-def spellings(verilog_texts, entity):
-    """The names Verilog uses for the ports and parameters of `entity`, by lower case."""
-    ports, params = {}, {}
-    pat = re.compile(r'(?<![\w.])%s\b\s*(#\s*\()?' % re.escape(entity), re.I)
+def group(text, i):
+    """The index after the parenthesis that opens at text[i]."""
+    depth = 0
+    for k in range(i, len(text)):
+        depth += text[k] == '('
+        depth -= text[k] == ')'
+        if depth == 0:
+            return k + 1
+    return len(text)
 
-    def group(text, i):             # text[i] == '(': returns the index after the matching ')'
-        depth = 0
-        for k in range(i, len(text)):
-            depth += text[k] == '('
-            depth -= text[k] == ')'
-            if depth == 0:
-                return k + 1
-        return len(text)
+
+def spellings(verilog_texts, entity):
+    """How the Verilog code spells the module, its ports and parameters."""
+    module, ports, params = None, {}, {}
+    pat = re.compile(r'(?<![\w.$])(%s)\b\s*(#\s*\()?' % re.escape(entity), re.I)
     for raw in verilog_texts:
         t = strip_comments(raw)
         for m in pat.finditer(t):
             i = m.end()
-            if m.group(1):
+            if m.group(2):
                 j = group(t, i - 1)
                 for n in re.findall(r'\.\s*(\w+)\s*\(', t[i - 1:j]):
                     params.setdefault(n.lower(), n)
@@ -83,125 +80,281 @@ def spellings(verilog_texts, entity):
             m2 = re.match(r'\s*(\w+)\s*(\[[^\]]*\])?\s*\(', t[i:])
             if not m2 or m2.group(1) in ('module', 'begin', 'end'):
                 continue
+            module = module or m.group(1)
             i += m2.end() - 1
             j = group(t, i)
             for n in re.findall(r'\.\s*(\w+)\s*\(', t[i:j]):
                 ports.setdefault(n.lower(), n)
-    return ports, params
+    return module, ports, params
 
 
-PORT = re.compile(r'(input|output|inout)\s*(\[[^\]]*\])?\s*(\\\S+\s|\w+)')
+def verilog_modules(verilog_texts):
+    """name -> (ports, parameters), each by lower case name, from the module headers."""
+    mods = {}
+    for raw in verilog_texts:
+        t = strip_comments(raw)
+        for m in re.finditer(r'\bmodule\s+(\w+)\s*', t):
+            i = m.end()
+            params, ports = {}, {}
+            if t[i:i + 1] == '#':
+                i = t.index('(', i)
+                j = group(t, i)
+                for item in re.split(r',(?![^\[]*\])', t[i + 1:j - 1]):
+                    ids = re.findall(r'\w+', re.sub(r'\[[^\]]*\]', ' ', item.split('=')[0]))
+                    if ids:
+                        params[ids[-1].lower()] = ids[-1]
+                i = j
+            while t[i:i + 1].isspace():
+                i += 1
+            if t[i:i + 1] == '(':
+                j = group(t, i)
+                for item in t[i + 1:j - 1].split(','):
+                    ids = re.findall(r'\w+', re.sub(r'\[[^\]]*\]', ' ', item))
+                    if ids:
+                        ports[ids[-1].lower()] = ids[-1]
+            mods[m.group(1).lower()] = (m.group(1), ports, params)
+    return mods
 
 
-def header(text, top):
-    """(name, direction, range) of the ports of the module `top` in synthesized Verilog."""
-    m = re.search(r'^module\s+(\\\S+\s|%s)\s*\((.*?)\);' % re.escape(top), text, re.S | re.M | re.I)
-    if not m:
-        sys.exit('no module %s in the synthesized text' % top)
-    return m.group(1).strip(), [(p[2], p[0], p[1]) for p in PORT.findall(m.group(2))]
+def respell(expr, mapping):
+    """Names of generics in an expression, in the spelling of the Verilog code."""
+    return re.sub(r'[A-Za-z_]\w*', lambda m: mapping.get(m.group(0).lower(), m.group(0)), expr)
+
+
+def param_decl(g, spelling, mapping):
+    n = spelling
+    default = respell(g['default'], mapping) if g['default'] else None
+    k = g['kind']
+    if k == 'int':
+        return 'parameter integer %s = %s' % (n, default or '0')
+    if k in ('bool', 'bit'):
+        return 'parameter bit %s = %s' % (n, default or '1\'b0')
+    if k == 'vector':
+        hi, lo = respell(g['range'], mapping).split(':')
+        return 'parameter [%s:%s] %s = %s' % (hi, lo, n, default or '0')
+    if k == 'string':
+        return 'parameter string %s = %s' % (n, default or '""')
+    sys.exit('generic %s of kind %s cannot be set from Verilog' % (g['name'], k))
+
+
+def port_decl(p, name, mapping):
+    rng = respell(p['range'], mapping) if p['range'] else ''
+    return '%s %s%s' % ('output' if p['out'] else 'input', '[%s] ' % rng if rng else '', name)
+
+
+def const_value(name):
+    """(value, width) of a constant of the Verilator tree: 32'h3, 64'sh9, "text"."""
+    m = re.match(r"(\d+)'s?h([0-9a-fA-F_]+)$", name)
+    if m:
+        return int(m.group(2).replace('_', ''), 16), int(m.group(1))
+    if name.startswith('"') or name.startswith('\\"'):       # the quotes come escaped
+        return name.replace('\\"', '"').strip('"'), 0
+    return name, 0
+
+
+def ghdl_value(kind, value, width):
+    if kind == 'int':
+        v = int(value)
+        return str(v - (1 << 32) if width == 32 and v >= 1 << 31 else v)       # a negative integer
+    if kind == 'bool':
+        return 'true' if int(value) else 'false'
+    if kind == 'bit':
+        return "'%d'" % int(value)
+    if kind == 'vector':
+        return format(int(value), '0%db' % width)
+    return str(value)
+
+
+def sv_literal(kind, value, width):
+    if kind == 'int':
+        return str(int(value))
+    if kind in ('bool', 'bit'):
+        return "1'b%d" % int(value)
+    if kind == 'vector':
+        return "%d'd%d" % (width, int(value))
+    return '"%s"' % value
+
+
+def fix_instances(text, vmods):
+    """Instances of Verilog modules in synthesized text: the spelling of the module itself."""
+    out, pos = [], 0
+    pat = re.compile(r'(?<![\w.$\\])(\w+)\b(\s*#\s*\()?')
+    for m in pat.finditer(text):
+        if m.start() < pos or m.group(1).lower() not in vmods:
+            continue
+        name, ports, params = vmods[m.group(1).lower()]
+        i = m.end()
+        start = i
+        if m.group(2):
+            j = group(text, i - 1)
+            chunk = re.sub(r'\.\s*(\w+)\s*\(',
+                           lambda x: '.%s(' % params.get(x.group(1).lower(), x.group(1)), text[i - 1:j])
+            text = text[:i - 1] + chunk + text[j:]
+            i = i - 1 + len(chunk)
+        m2 = re.match(r'\s*(\w+|\\\S+\s)\s*\(', text[i:])
+        if not m2:
+            continue
+        i += m2.end() - 1
+        j = group(text, i)
+        chunk = re.sub(r'\.\s*(\w+)\s*\(',
+                       lambda x: '.%s(' % ports.get(x.group(1).lower(), x.group(1)), text[i:j])
+        text = text[:i] + chunk + text[j:]
+        text = text[:m.start()] + name + text[m.start() + len(m.group(1)):]
+        pos = i + len(chunk)
+    return text
 
 
 def sanitize(text):
-    """Words that are keywords in SystemVerilog, used as names by GHDL."""
     for k in KEYWORDS:
         text = re.sub(r'(?<![\w$\\])%s(?![\w$])' % k, k + '_v', text)
     return text
 
 
-def decl(direction, rng, name):
-    return '%s %s%s' % (direction, rng + ' ' if rng else '', name if name.startswith('\\') else name)
+def rename_top(text, entity, unit):
+    return re.sub(r'^module\s+(\\\S+\s|%s)\b' % re.escape(entity), 'module ' + unit, text, count=1,
+                  flags=re.M | re.I)
 
 
 def main():
     cfg = json.load(open(sys.argv[1]))
     out_path = sys.argv[2]
+
+    if 'vhdl_top' in cfg:                       # the whole design is VHDL
+        t = cfg['vhdl_top']
+        text = ghdl_synth(cfg, t['entity'], list(t.get('generics', {}).items()))
+        vmods = verilog_modules([open(f).read() for f in cfg.get('verilog', [])])
+        open(out_path, 'w').write(fix_instances(sanitize(text), vmods))
+        print('wrote %s (the top %s)' % (out_path, t['entity']))
+        return
+
     entities = cfg['entities']
     verilog_texts = [open(f).read() for f in cfg['verilog']]
+    vmods = verilog_modules(verilog_texts)
+    # the ports that the Verilog code connects by name: others of a type Verilog cannot say are left out
+    args = []
+    for e in entities:
+        _, ports_sp, _ = spellings(verilog_texts, e)
+        args.append('%s=%s' % (e, ','.join(ports_sp)) if ports_sp else e)
+    cli = run([cfg['interface']] + cfg['ghdl']['files'] + ['--'] + args)
+    ifaces = json.loads(cli.stdout)
 
-    # --- what the Verilog calls the names, and the interface of every entity ---
-    interfaces, stubs = {}, []
-    for e, ec in entities.items():
-        text = synth(cfg, e, zero_generics(ec))
-        top, ports = header(text, e)
-        ports_sp, params_sp = spellings(verilog_texts, e)
-        named = []
-        for n, d, r in ports:
-            spell = ports_sp.get(n.lower(), n)
-            named.append((n, spell, d, r))
-        gens = [(params_sp.get(n.lower(), n), n, k) for n, k in ec.get('generics', [])]
-        interfaces[e] = (named, gens)
-        ptype = lambda k: 'integer' if k == 'int' else ('bit' if k == 'bool' else '[%d:0]' % (int(k[3:]) - 1))
-        pdecl = ''
-        if gens:
-            pdecl = ' #(%s)' % ', '.join('parameter %s %s = 0' % (ptype(k), sp) for sp, n, k in gens)
-        stubs.append('module %s%s (%s);\nendmodule\n' % (
-            e, pdecl, ', '.join(decl(d, r, sp) for n, sp, d, r in named)))
+    # names and parameters as the Verilog code spells them
+    info = {}
+    for e in entities:
+        module, ports_sp, params_sp = spellings(verilog_texts, e)
+        i = ifaces[e]
+        gens = i['generics']
+        info[e] = {
+            'module': module or e,
+            'ports': [(p, ports_sp.get(p['name'].lower(), p['name'])) for p in i['ports']],
+            'gens': [(g, params_sp.get(g['name'].lower(), g['name'])) for g in gens],
+            'mapping': {g['name'].lower(): params_sp.get(g['name'].lower(), g['name']) for g in gens}}
 
-    # --- pass 1: Verilator elaborates the design with the stubs ---
-    with tempfile.TemporaryDirectory() as d:
-        stub_file = os.path.join(d, 'stubs.v')
-        open(stub_file, 'w').write('\n'.join(stubs))
-        run([VERILATOR, '--json-only', '--Mdir', d, '-Wno-fatal', '-Wno-lint', '-Wno-style'] +
-            cfg['verilator'] + cfg['verilog'] + [stub_file], check=True)
-        tree = json.load(open([os.path.join(d, f) for f in os.listdir(d) if f.endswith('.tree.json')][0]))
-
-    def collect(n, pred, acc):
-        if isinstance(n, dict):
-            if pred(n):
-                acc.append(n)
-            for v in n.values():
-                collect(v, pred, acc)
-        elif isinstance(n, list):
-            for v in n:
-                collect(v, pred, acc)
-        return acc
-    specs = collections.defaultdict(dict)       # entity -> {values tuple: None}
-    for m in collect(tree, lambda n: n.get('type') == 'MODULE', []):
-        e = m.get('origName')
-        if e not in entities:
-            continue
-        values = {}
-        for p in collect(m, lambda n: n.get('type') == 'VAR' and n.get('isParam'), []):
-            c = collect(p, lambda n: n.get('type') == 'CONST', [])
-            if c:
-                mm = re.match(r"(\d+)'s?h([0-9a-fA-F_]+)", c[0]['name'])
-                values[p['name'].lower()] = int(mm.group(2).replace('_', ''), 16) if mm else c[0]['name']
-        specs[e][tuple(values.get(sp.lower(), 0) for sp, n, k in interfaces[e][1])] = None
-
-    # --- pass 2: one synthesis for every set; a module that chooses among them ---
-    result = ['// Generated by experiments/vhdl_bridge/bridge.py. VHDL entities as Verilog.\n']
+    sets = {e: collections.OrderedDict() for e in entities}   # entity -> {values: unit text}
+    for e in entities:
+        if not info[e]['gens']:
+            sets[e][()] = None
+    synthesized = {}
     seen_modules = set()
-    for e, ec in entities.items():
-        named, gens = interfaces[e]
-        sets = list(specs[e]) or [tuple(0 for _ in gens)]
-        branches = []
-        for idx, values in enumerate(sets):
-            generics = [(n, ghdl_value(k, v)) for (sp, n, k), v in zip(gens, values)]
-            text = synth(cfg, e, generics)
-            top, _ = header(text, e)
-            unit = '%s__s%d' % (e, idx)
-            # rename the top module; helper modules keep their names (equal in equal runs)
-            text = re.sub(r'^module\s+%s\b' % re.escape(top), 'module ' + unit, text, count=1, flags=re.M)
-            for m in re.finditer(r'^module\s+(\S+)', text, re.M):
-                name = m.group(1)
-                if name in seen_modules:                  # same name, same text: drop the copy
-                    text = re.sub(r'^module\s+%s\b.*?^endmodule\s*' % re.escape(name), '', text, count=1,
-                                  flags=re.S | re.M)
-                seen_modules.add(name)
-            result.append(sanitize(text))
-            conn = ', '.join('.%s(%s)' % (n if n.startswith('\\') else n, sp) for n, sp, d, r in named)
-            cond = ' && '.join('%s == %s' % (sp, ("%d'd%d" % (int(k[3:]), v)) if k.startswith('vec')
-                                             else str(v)) for (sp, n, k), v in zip(gens, values)) or '1'
-            branches.append((cond, '%s u (%s);' % (unit, conn)))
-        ptype = lambda k: 'integer' if k == 'int' else ('bit' if k == 'bool' else '[%d:0]' % (int(k[3:]) - 1))
-        pdecl = ' #(%s)' % ', '.join('parameter %s %s = 0' % (ptype(k), sp) for sp, n, k in gens) if gens else ''
-        body = ''
-        for i, (cond, inst) in enumerate(branches):
-            body += '    %sif (%s) begin : g%d\n      %s\n    end\n' % ('else ' if i else '', cond, i, inst)
-        result.append('module %s%s (%s);\n  generate\n%s  endgenerate\nendmodule\n' % (
-            e, pdecl, ', '.join(decl(d, r, sp) for n, sp, d, r in named), body))
-        print('%-18s %d set(s) of generics' % (e, len(sets)))
-    open(out_path, 'w').write('\n'.join(result))
+
+    def unit_text(e, values, index):
+        key = (e, values)
+        if key in synthesized:
+            return synthesized[key]
+        gens = info[e]['gens']
+        generics = [(g['name'], ghdl_value(g['kind'], v, w)) for (g, sp), (v, w) in zip(gens, values)]
+        text = ghdl_synth(cfg, e, generics)
+        unit = '%s__s%d' % (e, index)
+        text = rename_top(text, e, unit)
+        for m in list(re.finditer(r'^module\s+(\S+)', text, re.M)):
+            name = m.group(1)
+            if name == unit:
+                continue
+            if name in seen_modules:           # the same name, the same text
+                text = re.sub(r'^module\s+%s\b.*?^endmodule\s*' % re.escape(name), '', text, count=1,
+                              flags=re.S | re.M)
+            seen_modules.add(name)
+        text = fix_instances(sanitize(text), vmods)
+        synthesized[key] = (unit, text)
+        return synthesized[key]
+
+    def emit(final_probe):
+        out = ['// Generated by experiments/vhdl_bridge/bridge.py: VHDL entities as Verilog.\n']
+        for e in entities:
+            d = info[e]
+            name = d['module']
+            pdecl = ', '.join(param_decl(g, sp, d['mapping']) for g, sp in d['gens'])
+            ports = ', '.join(port_decl(p, sp, d['mapping']) for p, sp in d['ports'])
+            hdr = '%s%s (%s)' % (name, ' #(%s)' % pdecl if pdecl else '', ports)
+            conn = lambda: ', '.join('.%s(%s)' % (p['name'], sp) for p, sp in d['ports'])
+            if final_probe:     # empty modules whose parameters Verilator reports
+                out.append('module %s_probe%s (%s);\nendmodule\n' % (
+                    name, ' #(%s)' % pdecl if pdecl else '', ports))
+            body = ''
+            for i, (values, ut) in enumerate(sets[e].items()):
+                unit, text = unit_text(e, values, i)
+                out.append(text)
+                cond = ' && '.join('%s == %s' % (sp, sv_literal(g['kind'], v, w))
+                                   for (g, sp), (v, w) in zip(d['gens'], values)) or '1'
+                body += '    %sif (%s) begin : g%d\n      %s u (%s);\n    end\n' % (
+                    'else ' if i else '', cond, i, unit, conn())
+            pconn = ', '.join('.%s(%s)' % (sp, sp) for g, sp in d['gens'])
+            if final_probe:
+                tail = '%s begin : probe\n      %s_probe%s u (%s);\n    end\n' % (
+                    'else' if body else 'if (1)', name, ' #(%s)' % pconn if pconn else '',
+                    ', '.join('.%s(%s)' % (sp, sp) for p, sp in d['ports']))
+            else:
+                tail = '%s begin : g_none\n      $error("no VHDL synthesis of %s for these parameters");\n    end\n' % (
+                    'else' if body else 'if (1)', e)
+            out.append('module %s%s (%s);\n  generate\n%s    %s  endgenerate\nendmodule\n' % (
+                name, ' #(%s)' % pdecl if pdecl else '', ports, body, tail))
+        return '\n'.join(out)
+
+    for iteration in range(12):
+        with tempfile.TemporaryDirectory() as d:
+            probe = os.path.join(d, 'probe.v')
+            open(probe, 'w').write(emit(True))
+            open('probe_debug.v', 'w').write(open(probe).read())
+            run([VERILATOR, '--json-only', '--Mdir', d, '-Wno-fatal', '-Wno-lint', '-Wno-style'] +
+                cfg['verilator'] + cfg['verilog'] + [probe])
+            tree = json.load(open([os.path.join(d, f) for f in os.listdir(d) if f.endswith('.tree.json')][0]))
+
+        def collect(n, pred, acc):
+            if isinstance(n, dict):
+                if pred(n):
+                    acc.append(n)
+                for v in n.values():
+                    collect(v, pred, acc)
+            elif isinstance(n, list):
+                for v in n:
+                    collect(v, pred, acc)
+            return acc
+        found = 0
+        probes = {info[e]['module'] + '_probe': e for e in entities}   # Verilator escapes a double underscore
+        for m in collect(tree, lambda n: n.get('type') == 'MODULE', []):
+            e = probes.get((m.get('origName') or '').replace('___05F', '_'))
+            if not e:
+                continue
+            values = {}
+            for p in collect(m, lambda n: n.get('type') == 'VAR' and n.get('isParam'), []):
+                c = collect(p, lambda n: n.get('type') == 'CONST', [])
+                if c:
+                    values[p['name'].lower()] = const_value(c[0]['name'])
+            key = tuple(values.get(sp.lower(), (0, 0)) for g, sp in info[e]['gens'])
+            if key not in sets[e]:
+                sets[e][key] = None
+                found += 1
+                if os.environ.get('BRIDGE_VERBOSE'):
+                    print('  %s%s' % (e, [v for v, w in key]))
+        if not found:
+            break
+        print('round %d: %d new set(s) of generics' % (iteration, found))
+    else:
+        sys.exit('the sets of generics do not settle')
+
+    open(out_path, 'w').write(emit(False))
+    for e in entities:
+        print('%-18s %d set(s) of generics' % (e, len(sets[e])))
     print('wrote %s' % out_path)
 
 
