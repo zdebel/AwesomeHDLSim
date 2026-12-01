@@ -376,6 +376,37 @@ endmodule
   CHECK(e.get("c") == 200 - 2);
 }
 
+TEST_CASE("positional connections to a VHDL entity follow its declaration", "[compiler]") {
+  Sandbox s("vhdl_positional");
+  // An output between inputs: GHDL itself puts the outputs after the inputs.
+  s.write("mix.vhd", R"(library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+entity mix is
+  port (a : in std_logic_vector(7 downto 0);
+        sum : out std_logic_vector(7 downto 0);
+        b : in std_logic_vector(7 downto 0);
+        diff : out std_logic_vector(7 downto 0));
+end entity;
+architecture rtl of mix is
+begin
+  sum <= std_logic_vector(unsigned(a) + unsigned(b));
+  diff <= std_logic_vector(unsigned(a) - unsigned(b));
+end architecture;
+)");
+  s.write("top.sv", R"(module top (input logic [7:0] x, y, output logic [7:0] s, d);
+  mix u (x, s, y, d);
+endmodule
+)");
+  s.write("p.ahs.json", R"({"top": "top", "sources": [{"path": "mix.vhd"}, {"path": "top.sv"}]})");
+  Loaded l(s.succeed());
+  l.set("x", 9);
+  l.set("y", 4);
+  l.sim.settle();
+  CHECK(l.get("s") == 13);
+  CHECK(l.get("d") == 5);
+}
+
 TEST_CASE("a VHDL entity with generics that Verilog cannot set is explained", "[compiler]") {
   Sandbox s("vhdl_parameters_bad");
   s.write("rec.vhd", R"(library ieee;

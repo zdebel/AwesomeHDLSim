@@ -301,6 +301,7 @@ std::vector<VhdlEntity> parametric_vhdl_entities(const BuildSettings& s) {
       ConnectionNames names;
       for (const std::string& v : verilog) {
         const ConnectionNames found = verilog_connection_names(v, name);
+        names.positional = names.positional || found.positional;
         for (const auto& [lowered, spelling] : found.ports) names.ports.emplace(lowered, spelling);
         for (const auto& [lowered, spelling] : found.parameters)
           names.parameters.emplace(lowered, spelling);
@@ -309,7 +310,8 @@ std::vector<VhdlEntity> parametric_vhdl_entities(const BuildSettings& s) {
       // one elaboration will do.
       std::set<std::string> connected;
       for (const auto& [lowered, spelling] : names.ports) connected.insert(lowered);
-      bool needed = undefaulted || overridden;
+      // GHDL does not keep the order of the ports, which a positional connection depends on.
+      bool needed = undefaulted || overridden || names.positional;
       if (!needed) {
         try {
           VhdlEntity probe = *entity;

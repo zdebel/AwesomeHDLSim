@@ -29,7 +29,7 @@ using detail::read_file;
 using detail::write_if_changed;
 
 // Change when the generated code or the cache layout changes.
-constexpr const char* kFormat = "ahs-cache-3";
+constexpr const char* kFormat = "ahs-cache-4";
 
 // CXXRTL_ASSERT: an address outside a memory aborts the process by default. As in
 // Verilog, such a read gives a fixed value (0 here) and such a write does nothing.

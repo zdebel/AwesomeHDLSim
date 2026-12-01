@@ -202,6 +202,25 @@ TEST_CASE("Verilog instances that give parameters are recognised") {
   CHECK_FALSE(verilog_overrides_parameters("my_reg_save #(1) u ();", "reg_save"));
 }
 
+TEST_CASE("the names Verilog uses for a VHDL entity's ports and whether it connects by position") {
+  auto names = [](const std::string& text) { return verilog_connection_names(text, "ent"); };
+  ConnectionNames n = names("ENT #(.Width(4)) u (.Clk(c), .res_n(r), .d({a, b}), .q(q[1]));");
+  CHECK_FALSE(n.positional);
+  CHECK(n.ports.at("clk") == "Clk");
+  CHECK(n.ports.at("res_n") == "res_n");
+  CHECK(n.ports.at("d") == "d");
+  CHECK(n.ports.at("q") == "q");
+  CHECK(n.parameters.at("width") == "Width");
+  CHECK_FALSE(names("ent u ();").positional);
+  CHECK_FALSE(names("ent #(1) u (.a(x));").positional);
+  CHECK(names("ent u (a, b);").positional);
+  CHECK(names("ent #(1) u (x, y);").positional);
+  CHECK(names("ent u ({a, b}, c[3:0]);").positional);
+  CHECK(names("ent u (.a(x), y);").positional);
+  CHECK(names("ent u1 (a), u2 (.b(c));").positional);
+  CHECK(names("// ent u (a);\nent u (.a(x));").positional == false);
+}
+
 TEST_CASE("the generics of each stub instance are collected and named") {
   VhdlEntity e = *parse_vhdl_generics(kStateRegister, "Reg_Save");
   parse_vhdl_ports(kStateRegister, e);

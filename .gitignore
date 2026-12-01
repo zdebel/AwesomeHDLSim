@@ -6,3 +6,8 @@
 *.fst
 # Block positions saved by the application.
 *.ahs.layout.json
+
+# ROM images are not ours to publish, nor are the markers that WSL leaves on downloads.
+*.nes
+*.rom
+*:Zone.Identifier

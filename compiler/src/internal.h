@@ -98,6 +98,8 @@ std::string verilog_stub(const VhdlEntity& entity);
 // parameters in named connections, by lower case name. VHDL names are not case sensitive.
 struct ConnectionNames {
   std::map<std::string, std::string> ports, parameters;
+  // Some instance connects its ports by position, which the order of declaration decides.
+  bool positional = false;
 };
 ConnectionNames verilog_connection_names(const std::string& verilog, const std::string& identifier);
 // Takes the spelling the Verilog uses for the ports and generics of the entity.

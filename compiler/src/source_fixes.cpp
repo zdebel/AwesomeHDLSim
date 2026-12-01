@@ -297,13 +297,28 @@ ConnectionNames verilog_connection_names(const std::string& verilog,
   const std::vector<Token> t = tokenize(verilog);
   ConnectionNames result;
   // The index after the group that opens at `i`, whose named connections go to `into`.
-  auto group = [&](std::size_t i, std::map<std::string, std::string>& into) {
+  // The index after the group that opens at `i`. Named connections go to `into`;
+  // `positional` is set if an item is anything else.
+  auto group = [&](std::size_t i, std::map<std::string, std::string>& into, bool* positional) {
     int depth = 0;
+    std::size_t first = i + 1;  // the first token of the item
     for (; i < t.size(); ++i) {
-      if (is_open(t[i].text)) ++depth;
-      if (is_close(t[i].text) && --depth == 0) return i + 1;
-      if (depth == 1 && t[i].text == "." && i + 1 < t.size() && t[i + 1].word)
-        into.emplace(lower(t[i + 1].text), t[i + 1].text);
+      const std::string& s = t[i].text;
+      if (depth == 1 && i == first && s != ")") {
+        if (s == ".") {
+          if (i + 1 < t.size() && t[i + 1].word) into.emplace(lower(t[i + 1].text), t[i + 1].text);
+        } else if (positional) {
+          *positional = true;
+        }
+      }
+      if (is_open(s)) {
+        if (depth == 0) first = i + 1;
+        ++depth;
+      } else if (is_close(s)) {
+        if (--depth == 0) return i + 1;
+      } else if (depth == 1 && s == ",") {
+        first = i + 1;
+      }
     }
     return i;
   };
@@ -311,7 +326,8 @@ ConnectionNames verilog_connection_names(const std::string& verilog,
     if (!t[i].word || lower(t[i].text) != wanted || (i > 0 && t[i - 1].text == ".")) continue;
     std::size_t k = i + 1;
     std::map<std::string, std::string> parameters, ports;
-    if (k + 1 < t.size() && t[k].text == "#" && t[k + 1].text == "(") k = group(k + 1, parameters);
+    if (k + 1 < t.size() && t[k].text == "#" && t[k + 1].text == "(")
+      k = group(k + 1, parameters, nullptr);
     // the instance name, and perhaps a range
     if (k >= t.size() || !t[k].word) continue;
     ++k;
@@ -326,7 +342,9 @@ ConnectionNames verilog_connection_names(const std::string& verilog,
       }
     }
     if (k >= t.size() || t[k].text != "(") continue;
-    group(k, ports);
+    bool positional = false;
+    group(k, ports, &positional);
+    if (positional) result.positional = true;
     for (const auto& [name, spelling] : ports) result.ports.emplace(name, spelling);
     for (const auto& [name, spelling] : parameters) result.parameters.emplace(name, spelling);
   }
