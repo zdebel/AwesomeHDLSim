@@ -15,6 +15,7 @@
 #include "memview/memory_panel.h"
 #include "memview/terminal_panel.h"
 #include "schematic/schematic_panel.h"
+#include "wave/wave_panel.h"
 
 namespace ahs::gui {
 
@@ -47,6 +48,7 @@ class MainWindow : public QMainWindow {
   SignalsPanel& signal_values() { return *signals_; }
   QPlainTextEdit& log() { return *log_; }
   MemoryPanel& memory() { return *memory_; }
+  WavePanel& waves() { return *waves_; }
   TerminalPanel& terminal() { return *terminal_; }
 
  protected:
@@ -67,6 +69,7 @@ class MainWindow : public QMainWindow {
   void apply_speed();
   void choose_theme(const QString& id);
   void show_board_values();
+  void choose_wave_signals();
   void open_source(const QString& file, int line = 0, int column = 0);
   bool release_project_file();
   void edit_memory_views(const std::function<void(const std::filesystem::path&)>& change);
@@ -87,6 +90,7 @@ class MainWindow : public QMainWindow {
   BuildController* builder_;
   SimulationController* simulation_;
   MemoryPanel* memory_;
+  WavePanel* waves_;
   TerminalPanel* terminal_;
   ProjectPanel* project_panel_;
   PropertiesPanel* properties_;

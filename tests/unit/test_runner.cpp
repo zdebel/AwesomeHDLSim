@@ -315,3 +315,80 @@ TEST_CASE("setup errors are thrown by the constructor") {
                   }),
                   Error);
 }
+
+TEST_CASE("the wave store keeps changes and thins out dense windows") {
+  WaveStore store;
+  store.start({{"a", 1}, {"b", 8}, {"none", 0}}, false);
+  store.sample(0, {0, 5, 0});
+  store.sample(10, {1, 5, 0});
+  store.sample(20, {1, 6, 0});
+  store.sample(30, {0, 6, 0});
+
+  WaveWindow w = store.read(0, 30, 100);
+  REQUIRE(w.traces.size() == 3);
+  CHECK(w.end == 30);
+  // Unchanged values are not recorded again.
+  CHECK(w.traces[0].changes.size() == 3);
+  CHECK(w.traces[1].changes.size() == 2);
+  CHECK(w.traces[2].width == 0);
+  CHECK(w.traces[2].changes.empty());
+  CHECK_FALSE(w.traces[0].has_initial);
+
+  // A window that starts later knows the value in effect at its start.
+  w = store.read(15, 30, 100);
+  CHECK(w.traces[0].has_initial);
+  CHECK(w.traces[0].initial == 1);
+  CHECK(w.traces[0].changes.size() == 1);
+  CHECK(w.traces[1].initial == 5);
+
+  // The recording ends where the simulation has got to, even without changes.
+  store.extend(50);
+  CHECK(store.read(0, 100, 100).end == 50);
+  store.extend(40);
+  CHECK(store.end() == 50);
+
+  // Starting again with the same signals keeps their history, with others it is new.
+  store.start({{"b", 8}, {"c", 4}}, true);
+  w = store.read(0, 30, 100);
+  REQUIRE(w.traces.size() == 2);
+  CHECK(w.traces[0].changes.size() == 2);
+  CHECK(w.traces[1].changes.empty());
+  store.start({{"b", 8}}, false);
+  CHECK(store.read(0, 30, 100).traces[0].changes.empty());
+
+  // Many changes within a pixel: the first and last of each pixel remain.
+  store.start({{"x", 8}}, false);
+  for (Time t = 0; t < 4000; ++t) store.sample(t, {static_cast<std::uint64_t>(t & 0xff)});
+  w = store.read(0, 3999, 10);
+  CHECK(w.traces[0].thinned);
+  CHECK(w.traces[0].changes.size() <= 20);
+  CHECK(w.traces[0].changes.front().time == 0);
+}
+
+TEST_CASE("the runner records changes of the signals it was asked for") {
+  SimulationRunner runner(clocked_design);
+  CHECK(runner.wave().size() == 0);
+  const auto& all = runner.all_signals();
+  CHECK(std::any_of(all.begin(), all.end(), [](const WatchedSignal& s) {
+    return s.path == "top.q" && s.width == 8;
+  }));
+  runner.record({"top.q", "clk0.out", "top.nothing"});
+  runner.step_cycles(3);
+  paused(runner);
+  const WaveWindow w = runner.wave().read(0, runner.snapshot().time, 1000);
+  REQUIRE(w.traces.size() == 3);
+  CHECK(w.traces[0].path == "top.q");
+  CHECK(w.traces[0].width == 8);
+  CHECK(w.traces[2].width == 0);
+  // q takes the value 5 once, and the clock toggles: every edge is recorded.
+  CHECK(w.traces[0].changes.back().value == 5);
+  CHECK(w.traces[1].changes.size() >= 6);
+
+  // A reset starts a new recording.
+  runner.reset();
+  paused(runner);
+  const WaveWindow after = runner.wave().read(0, runner.snapshot().time, 1000);
+  REQUIRE(after.traces.size() == 3);
+  CHECK(after.traces[1].changes.size() == 1);
+  CHECK(after.generation > w.generation);
+}

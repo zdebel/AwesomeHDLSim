@@ -37,6 +37,10 @@ class SimulationController : public QObject {
   // the returned number. Returns 0 while nothing is loaded; kept across load().
   std::uint64_t set_probes(std::vector<std::string> paths);
   std::uint64_t probe_set() const { return probe_set_; }
+  // Records the changes of these signals; kept across load(). The recording is
+  // in wave() while loaded.
+  void record(std::vector<std::string> paths);
+  const WaveStore* wave() const { return runner_ ? &runner_->wave() : nullptr; }
   // Likewise for the memory words in state().memories.
   std::uint64_t watch_memory(std::vector<MemoryRegion> regions);
   std::uint64_t memory_set() const { return memory_set_; }
@@ -55,6 +59,7 @@ class SimulationController : public QObject {
   double speed_ = 0;
   std::vector<std::string> probes_;
   std::uint64_t probe_set_ = 0;
+  std::vector<std::string> recorded_;
   std::vector<MemoryRegion> regions_;
   std::uint64_t memory_set_ = 0;
   QTimer timer_;

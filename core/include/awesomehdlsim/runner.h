@@ -23,6 +23,7 @@
 #include "awesomehdlsim/sources.h"
 #include "awesomehdlsim/spsc_queue.h"
 #include "awesomehdlsim/triple_buffer.h"
+#include "awesomehdlsim/wave.h"
 
 namespace ahs {
 
@@ -105,6 +106,10 @@ class SimulationRunner {
   // The frequency of the reference clock, 0 without one.
   double clock_hz() const { return clock_hz_; }
   const std::vector<Board::ComponentInfo>& components() const { return components_; }
+  // Every signal of the design that can be probed or recorded, including those
+  // inside modules, except the names the synthesis made up (_123_, $...). Constant
+  // after construction.
+  const std::vector<WatchedSignal>& all_signals() const { return all_signals_; }
 
   // Commands, all from one thread. They return false if the command queue is
   // full. They take effect between time steps.
@@ -130,6 +135,12 @@ class SimulationRunner {
   // Reports further signals in every snapshot, replacing the previous request.
   // Returns the number Snapshot::probe_set will carry, or 0 if the queue is full.
   std::uint64_t probe(std::vector<std::string> paths);
+  // Records the changes of these signals at every time step from now on,
+  // replacing the previous request; the history of signals in both is kept until a
+  // reset. Unknown paths are listed with width 0.
+  bool record(std::vector<std::string> paths);
+  // What has been recorded. Thread safe.
+  const WaveStore& wave() const { return wave_; }
   // Commands accepted so far; compare with Snapshot::commands.
   std::uint64_t commands_sent() const { return sent_; }
 
@@ -177,9 +188,12 @@ class SimulationRunner {
     std::vector<MemoryRegion> regions;
     std::uint64_t id = 0;
   };
+  struct Record {
+    std::vector<std::string> paths;
+  };
   using Command =
       std::variant<Run, Pause, StepCycles, StepEdges, StepTime, Reset, SetSpeed, Probe,
-                   ToComponent, WatchMemory>;
+                   ToComponent, WatchMemory, Record>;
   using Clock = std::chrono::steady_clock;
 
   struct Session {
@@ -195,6 +209,12 @@ class SimulationRunner {
   void thread_main(std::stop_token stop);
   void apply(const Command& command);
   void resolve_probes();
+  const Signal* find_signal(const std::string& path);
+  // Resolves the recorded paths in the current session; `keep` as for WaveStore::start().
+  void resolve_wave(bool keep);
+  void sample_wave(Time time);
+  // For a new session: starts a new recording and hooks into the simulator.
+  void attach_wave();
   void advance();
   void rebase_pacing();
   void fail(const std::string& message);
@@ -202,6 +222,7 @@ class SimulationRunner {
 
   SessionFactory factory_;
   std::vector<WatchedSignal> signals_;
+  std::vector<WatchedSignal> all_signals_;
   bool has_clock_ = false;
   double clock_hz_ = 0;
   std::vector<Board::ComponentInfo> components_;
@@ -230,6 +251,12 @@ class SimulationRunner {
   std::vector<InstanceId> probe_instances_;  // to refresh before reading
   std::vector<MemoryRegion> regions_;
   std::uint64_t memory_set_ = 0;
+
+  WaveStore wave_;
+  std::vector<std::string> wave_paths_;
+  std::vector<const Signal*> wave_signals_;  // null where there is no such signal
+  std::vector<InstanceId> wave_instances_;
+  std::vector<std::uint64_t> wave_values_;
 
   std::uint64_t sent_ = 0;  // command thread only
   std::uint64_t probes_sent_ = 0;

@@ -2,6 +2,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QLineEdit>
@@ -305,6 +306,10 @@ QString format_value(const Value& value) {
 SignalsPanel::SignalsPanel(QWidget* parent) : QTreeWidget(parent) {
   setHeaderLabels({tr("Signal"), tr("Width"), tr("Value")});
   setRootIsDecorated(false);
+  setSelectionMode(ExtendedSelection);
+  setToolTip(tr("Right-click or double-click to add signals to the waves"));
+  connect(this, &QTreeWidget::itemDoubleClicked, this,
+          [this](QTreeWidgetItem* item) { Q_EMIT wave_requested({item->text(0)}); });
   header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
   header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
 }
@@ -327,6 +332,16 @@ void SignalsPanel::set_values(const std::vector<Value>& values) {
     if (v.width() > 1 && v.width() <= 64)
       item->setToolTip(2, QString::number(v.to_uint64()));
   }
+}
+
+void SignalsPanel::contextMenuEvent(QContextMenuEvent* event) {
+  QStringList paths;
+  for (const QTreeWidgetItem* item : selectedItems()) paths << item->text(0);
+  if (paths.isEmpty()) return;
+  QMenu menu(this);
+  connect(menu.addAction(tr("Add to waves")), &QAction::triggered, this,
+          [this, paths] { Q_EMIT wave_requested(paths); });
+  menu.exec(event->globalPos());
 }
 
 QString SignalsPanel::value_of(const QString& path) const {

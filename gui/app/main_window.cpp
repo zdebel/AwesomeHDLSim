@@ -3,16 +3,22 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QInputDialog>
+#include <QLineEdit>
+#include <QMap>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QSettings>
 #include <QStatusBar>
 #include <QStyle>
 #include <QToolBar>
+#include <QVBoxLayout>
 
 #include "app/qt_util.h"
 #include "app/settings.h"
@@ -69,10 +75,12 @@ MainWindow::MainWindow(QWidget* parent)
       builder_(new BuildController(this)),
       simulation_(new SimulationController(this)),
       memory_(new MemoryPanel(*simulation_)),
+      waves_(new WavePanel(*simulation_)),
       terminal_(new TerminalPanel(*simulation_)) {
   views_->addTab(board_, tr("Board"));
   views_->addTab(schematic_, tr("Schematic"));
   views_->addTab(memory_, tr("Memory"));
+  views_->addTab(waves_, tr("Waves"));
   views_->addTab(editors_, tr("Sources"));
   views_->setCurrentWidget(editors_);
   views_->setDocumentMode(true);
@@ -142,6 +150,16 @@ MainWindow::MainWindow(QWidget* parent)
   connect(schematic_, &SchematicPanel::message, this, [this](const QString& t) { say(t); });
   connect(schematic_, &SchematicPanel::probes_changed, this,
           [this] { simulation_->set_probes(schematic_->probe_paths()); });
+  connect(waves_, &WavePanel::paths_changed, this, [this] {
+    std::vector<std::string> paths;
+    for (const QString& p : waves_->paths()) paths.push_back(p.toStdString());
+    simulation_->record(std::move(paths));
+  });
+  connect(waves_, &WavePanel::add_requested, this, [this] { choose_wave_signals(); });
+  connect(signals_, &SignalsPanel::wave_requested, this, [this](const QStringList& paths) {
+    for (const QString& p : paths) waves_->add_signal(p);
+    views_->setCurrentWidget(waves_);
+  });
   connect(project_panel_, &ProjectPanel::remove_requested, this,
           [this](const QString& file) { remove_file(file); });
   connect(project_panel_, &ProjectPanel::selected, properties_,
@@ -159,6 +177,7 @@ MainWindow::MainWindow(QWidget* parent)
   connect(simulation_, &SimulationController::loaded_changed, this, [this] {
     signals_->set_signals(simulation_->loaded() ? simulation_->runner().signals()
                                                 : std::vector<WatchedSignal>());
+    waves_->reset_view();
     update_actions();
   });
   connect(simulation_, &SimulationController::design_message, this,
@@ -174,6 +193,7 @@ MainWindow::MainWindow(QWidget* parent)
     else
       board_->set_states({}, {}, {});
     show_board_values();
+    waves_->refresh();
     const Snapshot& s = simulation_->state();
     if (!simulation_->loaded())
       schematic_->set_values({});
@@ -195,6 +215,46 @@ MainWindow::~MainWindow() {
   // Child widgets emit while they are destroyed; this object is no longer a
   // MainWindow by then.
   for (QObject* child : findChildren<QObject*>()) child->disconnect(this);
+}
+
+void MainWindow::choose_wave_signals() {
+  // Everything in the design: also what is inside modules, and inside those that
+  // were fused into their parent and so have no block in the schematic.
+  QMap<QString, quint32> candidates;
+  if (simulation_->loaded()) {
+    for (const WatchedSignal& s : simulation_->runner().signals()) candidates[qs(s.path)] = s.width;
+    for (const WatchedSignal& s : simulation_->runner().all_signals())
+      candidates[qs(s.path)] = s.width;
+  }
+  for (const QString& p : waves_->paths()) candidates.remove(p);
+
+  QDialog dialog(this);
+  dialog.setWindowTitle(tr("Add signals to the waves"));
+  auto* filter = new QLineEdit;
+  filter->setPlaceholderText(tr("Filter"));
+  auto* list = new QListWidget;
+  list->setSelectionMode(QAbstractItemView::ExtendedSelection);
+  for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+    auto* item = new QListWidgetItem(QStringLiteral("%1  [%2]").arg(it.key()).arg(it.value()));
+    item->setData(Qt::UserRole, it.key());
+    list->addItem(item);
+  }
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  auto* layout = new QVBoxLayout(&dialog);
+  layout->addWidget(filter);
+  layout->addWidget(list);
+  layout->addWidget(buttons);
+  connect(filter, &QLineEdit::textChanged, &dialog, [list](const QString& text) {
+    for (int i = 0; i < list->count(); ++i)
+      list->item(i)->setHidden(!list->item(i)->text().contains(text, Qt::CaseInsensitive));
+  });
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  connect(list, &QListWidget::itemActivated, &dialog, &QDialog::accept);
+  dialog.resize(420, 480);
+  if (dialog.exec() != QDialog::Accepted) return;
+  for (const QListWidgetItem* item : list->selectedItems())
+    waves_->add_signal(item->data(Qt::UserRole).toString());
 }
 
 void MainWindow::create_docks() {
@@ -300,7 +360,7 @@ void MainWindow::create_actions() {
 
   auto_run_ = new QAction(tr("Run &After Building"), this);
   auto_run_->setCheckable(true);
-  auto_run_->setChecked(QSettings().value("ui/runAfterBuild", true).toBool());
+  auto_run_->setChecked(QSettings().value("ui/runAfterBuild", false).toBool());
   connect(auto_run_, &QAction::toggled, this,
           [](bool on) { QSettings().setValue("ui/runAfterBuild", on); });
 
@@ -682,6 +742,7 @@ void MainWindow::choose_theme(const QString& id) {
       a->setIcon(glyph_icon(static_cast<Glyph>(a->data().toInt())));
   board_->restyle();
   schematic_->restyle();
+  waves_->restyle();
 }
 
 // Outputs of components and ports of the design are what drives the board.

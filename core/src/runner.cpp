@@ -1,6 +1,7 @@
 #include "awesomehdlsim/runner.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -70,7 +71,19 @@ SessionFactory project_session(const std::filesystem::path& manifest,
 
 SimulationRunner::SimulationRunner(SessionFactory factory) : factory_(std::move(factory)) {
   session_ = make_session();
+  attach_wave();
   for (const Signal& s : session_.watched) signals_.push_back({s.path, s.width});
+  for (const Signal& s : session_.simulator->signals()) {
+    // "_123_" and "$..." are made up by the synthesis: nobody wants to look at them.
+    const std::size_t dot = s.path.rfind('.');
+    const std::string name = s.path.substr(dot == std::string::npos ? 0 : dot + 1);
+    const bool made_up =
+        name.empty() || name[0] == '$' ||
+        (name.size() > 2 && name.front() == '_' && name.back() == '_' &&
+         std::all_of(name.begin() + 1, name.end() - 1,
+                     [](unsigned char c) { return std::isdigit(c) != 0; }));
+    if (!made_up) all_signals_.push_back({s.path, s.width});
+  }
   has_clock_ = session_.info.clock.has_value();
   if (has_clock_) clock_hz_ = session_.info.clock->freq_hz;
   for (const auto& [path, m] : session_.memories) memory_list_.push_back({path, m.width, m.depth});
@@ -169,15 +182,57 @@ void SimulationRunner::fail(const std::string& message) {
   target_.reset();
 }
 
+const Signal* SimulationRunner::find_signal(const std::string& path) {
+  if (session_.all.empty())
+    for (Signal& s : session_.simulator->signals()) {
+      std::string key = s.path;
+      session_.all.emplace(std::move(key), std::move(s));
+    }
+  const auto it = session_.all.find(path);
+  return it == session_.all.end() ? nullptr : &it->second;
+}
+
+void SimulationRunner::resolve_wave(bool keep) {
+  wave_signals_.clear();
+  wave_instances_.clear();
+  std::vector<std::pair<std::string, std::uint32_t>> list;
+  std::set<InstanceId> refresh;
+  for (const std::string& path : wave_paths_) {
+    const Signal* s = find_signal(path);
+    wave_signals_.push_back(s);
+    list.emplace_back(path, s ? s->width : 0);
+    if (s && !s->is_port && !s->source) refresh.insert(s->instance);
+  }
+  wave_instances_.assign(refresh.begin(), refresh.end());
+  wave_values_.assign(wave_paths_.size(), 0);
+  wave_.start(std::move(list), keep);
+  Simulator& sim = *session_.simulator;
+  sample_wave(sim.now());
+}
+
+void SimulationRunner::sample_wave(Time time) {
+  if (wave_signals_.empty()) return;
+  Simulator& sim = *session_.simulator;
+  for (InstanceId id : wave_instances_) sim.refresh(id);
+  for (std::size_t i = 0; i < wave_signals_.size(); ++i)
+    wave_values_[i] = wave_signals_[i] ? sim.read(*wave_signals_[i]).to_uint64() : 0;
+  wave_.sample(time, wave_values_);
+}
+
+void SimulationRunner::attach_wave() {
+  resolve_wave(false);
+  session_.simulator->on_step([this](Time t) { sample_wave(t); });
+}
+
+bool SimulationRunner::record(std::vector<std::string> paths) {
+  return send(Record{std::move(paths)});
+}
+
 void SimulationRunner::resolve_probes() {
   probed_.assign(probe_paths_.size(), std::nullopt);
   probe_instances_.clear();
   if (probe_paths_.empty()) return;
-  if (session_.all.empty())
-    for (Signal& s : session_.simulator->signals()) {
-      std::string path = s.path;
-      session_.all.emplace(std::move(path), std::move(s));
-    }
+  find_signal(probe_paths_.front());  // fills session_.all
   std::set<InstanceId> refresh;
   for (std::size_t i = 0; i < probe_paths_.size(); ++i) {
     const auto it = session_.all.find(probe_paths_[i]);
@@ -201,6 +256,11 @@ void SimulationRunner::apply(const Command& command) {
     resolve_probes();
     return;
   }
+  if (const auto* record = std::get_if<Record>(&command)) {
+    wave_paths_ = record->paths;
+    resolve_wave(true);
+    return;
+  }
   if (std::holds_alternative<Reset>(command)) {
     state_ = RunState::Paused;
     message_.clear();
@@ -209,6 +269,7 @@ void SimulationRunner::apply(const Command& command) {
     try {
       session_ = make_session();
       resolve_probes();
+      attach_wave();
     } catch (const std::exception& e) {
       fail(e.what());
     }
@@ -338,6 +399,7 @@ void SimulationRunner::advance() {
 void SimulationRunner::publish() {
   Snapshot& s = snapshots_.back();
   Simulator& sim = *session_.simulator;
+  wave_.extend(sim.now());
   s.state = state_;
   s.time = sim.now();
   s.edges = session_.info.clock ? clock_edges(*session_.info.clock, s.time) : 0;

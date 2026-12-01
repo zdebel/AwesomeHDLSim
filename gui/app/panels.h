@@ -82,6 +82,13 @@ class SignalsPanel : public QTreeWidget {
   void set_values(const std::vector<Value>& values);
   // The displayed value of a signal, empty if it is not listed.
   QString value_of(const QString& path) const;
+
+ Q_SIGNALS:
+  // The user wants these signals in the waveform viewer.
+  void wave_requested(const QStringList& paths);
+
+ protected:
+  void contextMenuEvent(QContextMenuEvent* event) override;
 };
 
 QString format_value(const Value& value);

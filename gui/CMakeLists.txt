@@ -21,7 +21,8 @@ add_library(ahs_gui STATIC
   editor/editor_tabs.cpp
   memview/memory_panel.cpp
   memview/terminal_panel.cpp
-  schematic/schematic_panel.cpp)
+  schematic/schematic_panel.cpp
+  wave/wave_panel.cpp)
 add_library(ahs::gui ALIAS ahs_gui)
 set_target_properties(ahs_gui PROPERTIES AUTOMOC ON)
 target_include_directories(ahs_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

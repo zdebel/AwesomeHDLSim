@@ -6,7 +6,7 @@ monitor and a serial terminal, all running live.
 
 ![The board: wires light up while the design runs](docs/images/playground.png)
 
-**Version 0.0.1**, for Linux (including WSL on Windows).
+**Version 0.0.2**, for Linux (including WSL on Windows).
 
 ## Features
 
@@ -17,8 +17,8 @@ monitor and a serial terminal, all running live.
   light, buttons and switches follow the keyboard.
 - **Components:** clock, reset, buttons, switches, DIP switches, slider, LEDs, LED matrix,
   7-segment displays, ROM, UART terminal, VGA monitor.
-- **Insight:** a live schematic with drill-down into the hierarchy, and a memory viewer showing
-  words, pictures or text screens.
+- **Insight:** a live schematic with drill-down into the hierarchy, a waveform viewer, and a
+  memory viewer showing words, pictures or text screens.
 - **Themes**, dark by default, and a command line tool (`ahs-run`) for scripts and CI.
 
 ## Examples
@@ -100,7 +100,7 @@ build/gui/ahs-gui examples/playground/playground.ahs.json
 ```
 
 Build with F7, Run (F5), Pause (F6), Step (F10) and Reset (Shift+F5). Simulation → Run After
-Building starts every new build at once. Step advances by clock edges (half cycles, so that
+Building (off by default) starts every new build at once. Step advances by clock edges (half cycles, so that
 logic on both edges can be followed), by whole cycles, which end after a rising edge, or by
 time; with several clocks it is the first one of the board.
 
@@ -209,6 +209,21 @@ read from the simulation.
 
 "Save View" keeps the settings in the project under a name; the first saved view is shown when
 the project is opened. A palette can only be given in the project file.
+
+### Waves
+
+The Waves tab draws the changes of the signals you pick against time. Add signals with "Add
+signals…" (every named signal of the design, also inside modules and in modules fused into
+their parent; type to filter) or by double-clicking one in the Signals panel; Delete removes the selected
+row. Every change at every time step is recorded by the simulation itself, so nothing is lost
+between the screen updates, however fast the clock.
+
+The wheel zooms around the pointer and dragging pans; "Fit" shows everything and "Follow"
+keeps the newest time in view while running. A click places cursor A, Shift-click cursor B, and
+the distance is shown; the value column follows A. Buses are shown in hex, decimal or binary.
+
+A signal's history starts when it is added, and a reset starts a new recording. Each signal
+keeps its last 262144 changes. Signals wider than 64 bits show their lowest 64 bits.
 
 ### Terminal
 

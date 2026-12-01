@@ -17,6 +17,7 @@ void SimulationController::load(SessionFactory factory) {
   runner_->set_speed(speed_);
   probe_set_ = runner_->probe(probes_);
   memory_set_ = runner_->watch_memory(regions_);
+  if (!recorded_.empty()) runner_->record(recorded_);
   state_ = runner_->snapshot();
   timer_.start();
   Q_EMIT loaded_changed();
@@ -76,6 +77,10 @@ std::uint64_t SimulationController::set_probes(std::vector<std::string> paths) {
   probes_ = std::move(paths);
   probe_set_ = runner_ ? runner_->probe(probes_) : 0;
   return probe_set_;
+}
+void SimulationController::record(std::vector<std::string> paths) {
+  recorded_ = std::move(paths);
+  if (runner_) runner_->record(recorded_);
 }
 std::uint64_t SimulationController::watch_memory(std::vector<MemoryRegion> regions) {
   regions_ = std::move(regions);

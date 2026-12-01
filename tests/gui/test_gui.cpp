@@ -258,6 +258,106 @@ class GuiTest : public QObject {
     QTRY_VERIFY(window.simulation().state().state == RunState::Paused);
   }
 
+  void theWaveViewerShowsRecordedChanges() {
+    if (!AHS_GUI_HDL_TESTS) QSKIP("needs the HDL toolchain");
+    const QString dir = QStringLiteral(WORK_DIR "/waves");
+    for (const char* file : {"counter.sv", "deep_top.sv"})
+      write(dir + "/" + file, read(QStringLiteral(HDL_DIR "/") + file));
+    write(dir + "/waves.ahs.json", R"({"top": "deep_top",
+      "sources": [{"path": "counter.sv"}, {"path": "deep_top.sv"}],
+      "board": {
+        "components": [
+          {"id": "clk0", "type": "clock", "params": {"freq_hz": 50000000}},
+          {"id": "rst0", "type": "reset", "params": {"duration": "50ns"}}],
+        "wires": [{"from": "clk0.out", "to": "deep_top.clk"},
+                  {"from": "rst0.out", "to": "deep_top.rst"}]}})");
+    MainWindow window;
+    window.resize(1200, 800);
+    window.show();
+    QVERIFY(window.open_project(dir + "/waves.ahs.json"));
+    SimulationController& sim = window.simulation();
+    WavePanel& waves = window.waves();
+
+    // Signals can be added before anything is built: they are recorded once it is.
+    waves.add_signal("clk0.out");
+    waves.add_signal("deep_top.total");
+    waves.add_signal("deep_top.total");  // already there
+    QCOMPARE(waves.paths(), (QStringList{"clk0.out", "deep_top.total"}));
+    QSignalSpy finished(&window.builder(), &BuildController::finished);
+    window.build();
+    QVERIFY(finished.wait(kBuildTimeout));
+    QVERIFY2(sim.loaded(), qPrintable(window.log().toPlainText()));
+
+    // Step through 20 cycles: every edge of the clock was recorded, though the
+    // display only looks at the state a few times a second.
+    sim.step_cycles(20);
+    QTRY_VERIFY(sim.state().state == RunState::Paused && sim.state().cycles >= 20);
+    window.findChild<QTabWidget*>()->setCurrentWidget(&waves);
+    QVERIFY(waves.isVisible());
+    waves.fit();
+    const ahs::WaveWindow data = waves.window();
+    QCOMPARE(data.traces.size(), std::size_t(2));
+    QCOMPARE(data.traces[0].path, std::string("clk0.out"));
+    QVERIFY(data.traces[0].changes.size() >= 40);
+    QCOMPARE(data.traces[1].width, std::uint32_t(8));
+    QVERIFY(data.traces[1].changes.size() >= 2);
+
+    // The value at a time, in the radix chosen.
+    const ahs::Time end = data.end;
+    QCOMPARE(waves.value_at("deep_top.total", end + 1), QStringLiteral("-"));  // not simulated yet
+    waves.set_radix(WavePanel::Radix::Decimal);
+    const QString dec = waves.value_at("deep_top.total", end - 1);
+    waves.set_radix(WavePanel::Radix::Hex);
+    const QString hex = waves.value_at("deep_top.total", end - 1);
+    QCOMPARE(dec.toInt(nullptr, 10), hex.toInt(nullptr, 16));
+    QCOMPARE(hex.size(), 2);
+
+    // Zooming keeps the point under the cursor; cursors measure a distance.
+    const ahs::Time mid = waves.view_begin() + (waves.view_end() - waves.view_begin()) / 2;
+    const ahs::Time span = waves.view_end() - waves.view_begin();
+    waves.zoom(0.5, mid);
+    QVERIFY(waves.view_begin() <= mid && waves.view_end() >= mid);
+    QVERIFY(std::abs((waves.view_end() - waves.view_begin()) - span / 2) <= 1);
+    waves.set_cursors(mid, mid + 1000);
+    QCOMPARE(waves.cursor_a().value_or(-1), mid);
+    const QByteArray shot = qgetenv("AHS_GUI_SCREENSHOT");
+    if (!shot.isEmpty()) {
+      waves.add_signal("deep_top.mix_x");
+      waves.set_view(0, end + end / 3);
+      QTest::qWait(300);
+      QVERIFY(waves.grab().save(QString::fromLocal8Bit(shot).replace(".png", "-waves.png")));
+      waves.remove_signal("deep_top.mix_x");
+    }
+
+    // A reset starts a new recording; the signals stay.
+    sim.reset();
+    QTRY_VERIFY(sim.state().time == 0);
+    QCOMPARE(waves.paths().size(), 2);
+    waves.fit();
+    QVERIFY(waves.window().traces[0].changes.size() <= 2);
+
+    // Removing a signal stops recording it.
+    waves.remove_signal("clk0.out");
+    QCOMPARE(waves.paths(), QStringList{"deep_top.total"});
+    QTRY_COMPARE(sim.wave()->read(0, 0, 1).traces.size(), std::size_t(1));
+
+    // A signal inside a module, which no port of the board shows, can be recorded too.
+    const auto& all = sim.runner().all_signals();
+    QVERIFY(std::any_of(all.begin(), all.end(), [](const ahs::WatchedSignal& s) {
+      return s.path == "deep_top.u_x.previous" && s.width == 4;
+    }));
+    waves.add_signal("deep_top.u_x.previous");
+    sim.step_cycles(8);
+    QTRY_VERIFY(sim.state().state == RunState::Paused && sim.state().cycles >= 8);
+    QTRY_VERIFY(!sim.wave()->read(0, sim.state().time, 100).traces.back().changes.empty());
+    waves.fit();
+    const ahs::WaveTrace* inner = nullptr;
+    for (const ahs::WaveTrace& t : waves.window().traces)
+      if (t.path == "deep_top.u_x.previous") inner = &t;
+    QVERIFY(inner);
+    QCOMPARE(inner->width, std::uint32_t(4));
+  }
+
   void theSchematicShowsTheHierarchyWithLiveValues() {
     if (!AHS_GUI_HDL_TESTS) QSKIP("needs the HDL toolchain");
     const QString dir = QStringLiteral(WORK_DIR "/deep");
