@@ -253,4 +253,49 @@ std::vector<std::uint32_t> load_memory_file(const fs::path& file, std::uint32_t 
   return memory.take();
 }
 
+std::vector<std::uint32_t> load_ines_part(const fs::path& file, InesPart part,
+                                          std::uint32_t width, std::uint32_t depth) {
+  const std::string name = file.string();
+  std::ifstream in(file, std::ios::binary);
+  if (!in) throw Error(name + ": cannot read the file");
+  const std::string d((std::istreambuf_iterator<char>(in)), {});
+  if (d.size() < 16 || d.compare(0, 4, "NES\x1a") != 0)
+    throw Error(name + ": not a cartridge image in the iNES format");
+  if (width != 8) throw Error(name + ": a part of a cartridge needs a memory of 8-bit words");
+  auto byte = [&](std::size_t i) { return static_cast<unsigned char>(d[i]); };
+  // Sizes in units of 16 KB and 8 KB; NES 2.0 adds four more bits to each.
+  std::size_t program_units = byte(4), graphics_units = byte(5);
+  if ((byte(7) & 0x0c) == 0x08) {
+    if ((byte(9) & 0x0f) == 0x0f || (byte(9) >> 4) == 0x0f)
+      throw Error(name + ": sizes in the exponent form of NES 2.0 are not supported");
+    program_units |= static_cast<std::size_t>(byte(9) & 0x0f) << 8;
+    graphics_units |= static_cast<std::size_t>(byte(9) >> 4) << 8;
+  }
+  const std::size_t trainer = (byte(6) & 0x04) ? 512 : 0;
+  const std::size_t program_at = 16 + trainer;
+  const std::size_t program_size = program_units * 16384;
+  const std::size_t graphics_at = program_at + program_size;
+  const std::size_t graphics_size = graphics_units * 8192;
+  if (d.size() < graphics_at + graphics_size)
+    throw Error(name + ": the image is cut short (" + std::to_string(d.size()) + " bytes, " +
+                std::to_string(graphics_at + graphics_size) + " expected)");
+  std::size_t at = 0, size = 16;
+  const char* what = "header";
+  if (part == InesPart::Program) {
+    at = program_at;
+    size = program_size;
+    what = "program ROM";
+  } else if (part == InesPart::Graphics) {
+    at = graphics_at;
+    size = graphics_size;
+    what = "graphics ROM";
+  }
+  if (size > depth)
+    throw Error(name + ": the " + what + " has " + std::to_string(size) +
+                " bytes, more than the memory of " + std::to_string(depth) + " words");
+  std::vector<std::uint32_t> words(depth, 0);
+  for (std::size_t i = 0; i < size; ++i) words[i] = byte(at + i);
+  return words;
+}
+
 }  // namespace ahs

@@ -17,4 +17,12 @@ namespace ahs {
 std::vector<std::uint32_t> load_memory_file(const std::filesystem::path& file,
                                             std::uint32_t width, std::uint32_t depth);
 
+// A part of a cartridge image in the iNES format (.nes): its 16 byte header, the program ROM
+// or the graphics ROM. As words of 8 bits, so `width` must be 8; words beyond the part are 0
+// (a cartridge without graphics ROM has none: it has graphics RAM). Throws Error, naming the
+// file, if it is not an iNES image, is cut short, or the part does not fit in `depth` words.
+enum class InesPart { Header, Program, Graphics };
+std::vector<std::uint32_t> load_ines_part(const std::filesystem::path& file, InesPart part,
+                                          std::uint32_t width, std::uint32_t depth);
+
 }  // namespace ahs

@@ -67,6 +67,54 @@ TEST_CASE("binary memory files") {
   refused("d.bin", "12345", "more than 4 words");
 }
 
+namespace {
+// An iNES image: 2 x 16 KB of program (bytes 1, 2, 3 ...), 1 x 8 KB of graphics (0xc0 ...).
+std::string cartridge(unsigned char flags6 = 0, unsigned char graphics_units = 1) {
+  std::string d("NES\x1a", 4);
+  d += static_cast<char>(2);
+  d += static_cast<char>(graphics_units);
+  d += static_cast<char>(flags6);
+  d.resize(16, '\0');
+  if (flags6 & 4) d += std::string(512, '\x77');  // a trainer
+  for (std::size_t i = 0; i < 2 * 16384; ++i) d += static_cast<char>(1 + i % 200);
+  for (std::size_t i = 0; i < graphics_units * 8192u; ++i) d += static_cast<char>(0xc0 + i % 16);
+  return d;
+}
+}  // namespace
+
+TEST_CASE("the parts of a cartridge image are read as memories of bytes") {
+  const fs::path nes = file("game.nes", cartridge());
+  const Words header = load_ines_part(nes, InesPart::Header, 8, 16);
+  CHECK(header[0] == 'N');
+  CHECK(header[4] == 2);
+  CHECK(header[5] == 1);
+  const Words program = load_ines_part(nes, InesPart::Program, 8, 65536);
+  CHECK(program[0] == 1);
+  CHECK(program[199] == 200);
+  CHECK(program[200] == 1);
+  CHECK(program[32767] == 1 + 32767 % 200);
+  CHECK(program[32768] == 0);  // beyond the part
+  const Words graphics = load_ines_part(nes, InesPart::Graphics, 8, 8192);
+  CHECK(graphics[0] == 0xc0);
+  CHECK(graphics[17] == 0xc1);
+
+  // A trainer sits between the header and the program; no graphics ROM means graphics RAM.
+  const fs::path trained = file("trained.nes", cartridge(4, 0));
+  CHECK(load_ines_part(trained, InesPart::Program, 8, 32768)[0] == 1);
+  CHECK(load_ines_part(trained, InesPart::Graphics, 8, 8) == Words(8, 0));
+
+  auto refuses = [&](const fs::path& f, InesPart part, std::uint32_t width, std::uint32_t depth,
+                     const char* why) {
+    CHECK_THROWS_MATCHES(load_ines_part(f, part, width, depth), Error,
+                         MessageMatches(ContainsSubstring(why)));
+  };
+  refuses(nes, InesPart::Program, 8, 1000, "more than the memory of 1000 words");
+  refuses(nes, InesPart::Header, 16, 16, "8-bit words");
+  refuses(file("no.nes", "not a game"), InesPart::Header, 8, 16, "not a cartridge image");
+  refuses(file("short.nes", cartridge().substr(0, 20000)), InesPart::Program, 8, 65536, "cut short");
+  refuses("/nonexistent.nes", InesPart::Header, 8, 16, "cannot read");
+}
+
 TEST_CASE("Altera memory initialization files") {
   const char* text = R"(-- comment
 WIDTH=8;  DEPTH=8;

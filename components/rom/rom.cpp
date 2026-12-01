@@ -1,6 +1,7 @@
 // Contents from a file, in one of two ways: filling a memory inside the design,
 // or as a read only memory on the board with an address input and a data output.
 #include "awesomehdlsim/component.h"
+#include "awesomehdlsim/error.h"
 #include "awesomehdlsim/memory_file.h"
 
 namespace {
@@ -16,7 +17,7 @@ std::uint32_t address_bits(std::int64_t depth) {
 class Rom final : public Component {
  public:
   explicit Rom(const ParamValues& p)
-      : file_(p.text("file")), target_(p.text("memory")),
+      : file_(p.text("file")), target_(p.text("memory")), part_(p.text("part")),
         width_(static_cast<std::uint32_t>(p.integer("width"))),
         depth_(static_cast<std::uint32_t>(p.integer("depth"))) {}
 
@@ -25,10 +26,14 @@ class Rom final : public Component {
     const std::string file = context.resolve_path(file_);
     if (!target_.empty()) {
       const MemoryShape shape = context.memory(target_);
-      context.write_memory(target_, load_memory_file(file, shape.width, shape.depth));
+      if (part_ == "all")
+        context.write_memory(target_, load_memory_file(file, shape.width, shape.depth));
+      else
+        context.write_memory(target_, load_ines_part(file, ines_part(), shape.width, shape.depth));
       words_ = shape.depth;
       return;
     }
+    if (part_ != "all") throw Error("a part of a cartridge needs a memory of the design to fill");
     data_ = load_memory_file(file, width_, depth_);
     words_ = depth_;
     read();
@@ -53,7 +58,13 @@ class Rom final : public Component {
     context_->set_output(1, word);
   }
 
-  const std::string file_, target_;
+  InesPart ines_part() const {
+    return part_ == "ines_header" ? InesPart::Header
+           : part_ == "ines_prg"  ? InesPart::Program
+                                  : InesPart::Graphics;
+  }
+
+  const std::string file_, target_, part_;
   const std::uint32_t width_, depth_;
   ComponentContext* context_ = nullptr;
   std::vector<std::uint32_t> data_;
@@ -75,8 +86,10 @@ extern "C" AHS_EXPORT const ahs::ComponentType* ahs_get_component_plugin(void) {
       ahs::kComponentApiVersion,
       "rom",
       "ROM",
-      {{"file", "File (.hex, .bin, .mif)", ParamType::Text, "rom.hex", true, 0, 0, {}},
+      {{"file", "File (.hex, .bin, .mif, .nes)", ParamType::Text, "rom.hex", true, 0, 0, {}},
        {"memory", "Fill memory of the design", ParamType::Text, "", false, 0, 0, {}},
+       {"part", "Part of an iNES (.nes) file", ParamType::Choice, "all", false, 0, 0,
+        {"all", "ines_header", "ines_prg", "ines_chr"}},
        {"width", "Width (as a board ROM)", ParamType::Integer, "8", false, 1, 1024, {}},
        {"depth", "Words (as a board ROM)", ParamType::Integer, "256", false, 2, 1048576, {}}},
       ports,

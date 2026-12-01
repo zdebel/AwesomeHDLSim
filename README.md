@@ -150,7 +150,7 @@ place and wire components.
 | LED matrix (`led_matrix`) | `row[rows]`, `col[cols]` | `rows`, `cols`, `color`, `row_active_low`, `col_active_low`, `persistence` |
 | LEDs (`led_bar`) | `in[count]` | `count`, `color`, `active_low` |
 | 7-segment (`seven_segment`) | `seg[8]`, `sel[digits]`, or `value[4·digits]` in hex mode | `digits`, `mode` (`segments`, `hex`), `active_low`, `persistence` |
-| ROM (`rom`) | none when filling a memory, else `addr`, `data[width]` | `file`, `memory`, `width`, `depth` |
+| ROM (`rom`) | none when filling a memory, else `addr`, `data[width]` | `file`, `part`, `memory`, `width`, `depth` |
 | UART terminal (`uart`) | `rx` (from the design), `tx` (to the design) | `baud`, `data_bits`, `parity`, `stop_bits` |
 | VGA monitor (`vga`) | `hsync`, `vsync`, `rgb[color_bits]` | `timing` (`640x480@60`, `800x600@60`, `1024x768@60`), `color_bits` (3, 6, 8, 12, 16, 24), `zoom` |
 
@@ -158,7 +158,9 @@ A ROM reads a memory file (see [docs/project-file.md](docs/project-file.md)) nam
 the project. With `memory` set to the path of a memory in the design (as in the Memory tab) it
 fills that memory before the simulation starts; otherwise it is a ROM on the board that answers
 its address without delay. Editing the file takes effect at the next build or board change, not
-at Reset.
+at Reset. With `part` the file is a cartridge image in the iNES format (`.nes`) and the ROM
+fills a memory of 8-bit words with its header (`ines_header`), its program ROM (`ines_prg`) or
+its graphics ROM (`ines_chr`): three ROMs load a whole cartridge into the design.
 
 The VGA monitor needs no pixel clock: it measures the length of a pixel from the distance of
 the horizontal syncs, so a 25 MHz design works with the 25.175 MHz timing. `rgb` holds red in
